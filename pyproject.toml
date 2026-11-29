@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "greenhouses"
+version = "0.1.0"
+description = "A vendor-neutral platform for supervised automations."
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+greenhouses = "greenhouses.cli:main"
+
+[dependency-groups]
+test = [
+    "mypy",
+    "pytest",
+    "pytest-cov",
+    "ruff",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/greenhouses"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+extend-exclude = ["tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["greenhouses"]
+
+[tool.uv]
+required-version = ">=0.13.0"
