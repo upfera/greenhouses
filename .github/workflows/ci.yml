@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+      - name: Sync environment
+        run: uv sync --locked --group test --no-build
+      - name: Lint
+        run: uv run --locked --group test --no-build ruff check .
+      - name: Check formatting
+        run: uv run --locked --group test --no-build ruff format --check .
+      - name: Check types
+        run: uv run --locked --group test --no-build mypy src
+      - name: Test
+        run: uv run --locked --group test --no-build pytest --cov --cov-report=xml
+      - name: SonarCloud Scan
+        if: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+      - name: Add the uv tool binary directory to PATH
+        run: echo "$(uv tool dir --bin)" >> "$GITHUB_PATH"
+      - name: Install
+        run: ./install.sh
+      - name: Verify the installed command from outside the repository
+        run: |
+          tmp_dir="$(mktemp -d)"
+          echo "TMP_DIR=$tmp_dir" >> "$GITHUB_ENV"
+          cd "$tmp_dir"
+          test "$(greenhouses --version)" = "0.1.0"
+          greenhouses --help
+          set +e
+          greenhouses --unknown
+          status=$?
+          set -e
+          if [ "$status" -ne 2 ]; then
+              echo "expected 'greenhouses --unknown' to exit 2, got $status"
+              exit 1
+          fi
+      - name: Verify the declared uv floor with real uv
+        run: |
+          work="$(mktemp -d)"
+          for version in 0.12.24 0.13.0; do
+              lot="$work/$version"
+              UV_TOOL_DIR="$lot/tools" UV_TOOL_BIN_DIR="$lot/bin" \
+                  uv tool install --no-build "uv==$version"
+          done
+
+          # Below the floor: refused, naming the required version, before any other uv command.
+          if output="$(PATH="$work/0.12.24/bin:$PATH" \
+              UV_TOOL_DIR="$work/0.12.24/tools" UV_TOOL_BIN_DIR="$work/0.12.24/bin" \
+              ./install.sh 2>&1)"; then
+              echo "expected install.sh to refuse uv 0.12.24"
+              echo "$output"
+              exit 1
+          fi
+          printf '%s' "$output" | grep -q '0.13.0' || {
+              echo "expected the refusal to name 0.13.0"
+              echo "$output"
+              exit 1
+          }
+
+          # At the floor: succeeds.
+          PATH="$work/0.13.0/bin:$PATH" \
+              UV_TOOL_DIR="$work/0.13.0/tools" UV_TOOL_BIN_DIR="$work/0.13.0/bin" \
+              ./install.sh
+
+          rm -rf "$work"
+      - name: Remove the temporary directory
+        if: always()
+        run: rm -rf "${{ env.TMP_DIR }}"
