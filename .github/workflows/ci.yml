@@ -61,9 +61,10 @@ jobs:
           name: coverage
       - name: Analyze with SonarCloud
         # SONAR_TOKEN is unavailable for pull requests from forks and for
-        # Dependabot. The scan is explicitly skipped there instead of failing on
+        # Dependabot pull requests, whose head repository is this repository.
+        # The scan is explicitly skipped in those cases instead of failing on
         # the missing secret; those pull requests are verified by a maintainer.
-        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') }}
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
