@@ -9,3 +9,15 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+coverage.xml
+.coverage
