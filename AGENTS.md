@@ -9,6 +9,7 @@ organization's [CONTRIBUTING.md](https://github.com/upfera/.github/blob/main/CON
 - One focused change per pull request, linked with `Closes #N`.
 - Pull request titles and commit messages follow [Conventional Commits](https://www.conventionalcommits.org/).
 - Pull requests are squash-merged; the PR title becomes the commit message.
+- Never force-push to `main`.
 
 ## Commits
 
@@ -23,13 +24,46 @@ organization's [CONTRIBUTING.md](https://github.com/upfera/.github/blob/main/CON
 
 ## Project commands
 
-Fill in for this repository, or delete this section if the project has no build or tests:
+- Build: `uv build`
+- Test: `uv run --locked --group test --no-build pytest`
+- Lint/format: `uv run --locked --group test --no-build ruff check .` and
+  `uv run --locked --group test --no-build ruff format --check .`
+- Types: `uv run --locked --group test --no-build mypy src`
 
-- Build: `TODO`
-- Test: `TODO`
-- Lint/format: `TODO`
+## Architecture
 
-While a command is still `TODO`, ask instead of guessing it.
+- Keep `greenhouses.core` pure and infrastructure-independent.
+- No provider-, executor-, host-, or vendor-specific concepts in core.
+- Roles describe responsibilities, not provider identities, and never own publishing or other
+  external finalization authority.
+- No implicit resolution of environment variables, secrets, or external configuration inside core.
+- No speculative ports, adapters, registries, plugin systems, or abstractions without a
+  demonstrated use case.
+- The core import boundary is enforced by `tests/test_core_boundary.py`; keep its negative
+  fixtures and fail-closed behaviour intact.
+
+## Testing
+
+- The canonical command is `uv run --locked --group test --no-build pytest`; do not replace it with
+  unmanaged pytest or ad-hoc dependency installation.
+- Tests are deterministic and require no network access.
+- Add regression tests for defects and negative tests for enforced architectural constraints.
+
+## Implementation discipline
+
+- Read the relevant code and documentation before changing it.
+- Prefer the smallest implementation that satisfies the task.
+- No runtime dependency without concrete justification.
+- Never weaken tests or quality gates to make a build pass.
+- Report verification results accurately.
+- Update documentation when a change alters an established contract.
+- Keep `AGENTS.md` to rules that stay valid across future tasks.
+
+## Attribution
+
+The organization template governs attribution and currently forbids `Co-authored-by` and
+`Signed-off-by` trailers. Never invent a name or an email address. If the organization policy
+changes, this repository follows it.
 
 ## More context
 

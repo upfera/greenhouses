@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "greenhouses"
+version = "0.1.0"
+description = "An installable, self-hosted platform for building and operating software automations."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+test = [
+    "pytest",
+    "pytest-cov",
+    "ruff",
+    "mypy",
+]
+
+[tool.uv]
+required-version = ">=0.13.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/greenhouses"]
+
+[tool.pytest.ini_options]
+addopts = "--cov --cov-report=xml"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["greenhouses"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/fixtures/**" = ["ALL"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
