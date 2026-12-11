@@ -1,0 +1,29 @@
+name: PR title
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+
+jobs:
+  conventional:
+    name: Conventional Commits
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate pull request title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|refactor|perf|test|build|ci|chore|revert)(\([^()]+\))?!?: .+$'
+          if [[ "$TITLE" =~ $pattern ]]; then
+            echo "Pull request title is valid: $TITLE"
+          else
+            echo "::error::Pull request title must match 'type(scope)!: description' with types: feat, fix, docs, refactor, perf, test, build, ci, chore, revert. Got: $TITLE"
+            exit 1
+          fi
