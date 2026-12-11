@@ -24,7 +24,18 @@ packages = ["src/greenhouses"]
 addopts = "--cov=greenhouses --cov-report=xml"
 
 [tool.coverage.run]
+branch = true
+source = ["src/greenhouses"]
 relative_files = true
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+exclude_also = [
+  'if TYPE_CHECKING:',
+  '@(typing\.)?overload',
+  '^\s*\.\.\.\s*$',
+]
 
 [tool.ruff]
 target-version = "py312"
