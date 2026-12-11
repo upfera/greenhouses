@@ -4,7 +4,9 @@ The gate itself lives in ``pyproject.toml``. ``[tool.coverage.run]`` enables bra
 coverage over ``src/greenhouses`` and ``[tool.coverage.report]`` fails the canonical
 command below 100%, with a closed list of three exclusion patterns. This module keeps
 that gate honest: it reads the configuration with ``tomllib`` and scans the real source
-tree for ``# pragma: no cover`` comments that carry no reason.
+tree for no-cover pragmas that carry no reason. The pragma scan uses a case-insensitive
+pattern at least as broad as coverage.py's default exclusion regex, so a spelling such as
+``# pragma:no cover`` or ``# PRAGMA: NO COVER`` cannot slip through unjustified.
 """
 
 from __future__ import annotations
@@ -14,12 +16,18 @@ import tomllib
 from pathlib import Path
 from typing import Any, Final
 
+import pytest
+
 ROOT: Final = Path(__file__).resolve().parents[1]
 SOURCE_ROOT: Final = ROOT / "src" / "greenhouses"
 PYPROJECT: Final = ROOT / "pyproject.toml"
 
 PRAGMA: Final = "pragma: no cover"
-_JUSTIFIED: Final = re.compile(r"#\s*pragma:\s*no cover\s*-\s*\S")
+# coverage.py's default exclusion regex is ``#\s*(pragma|PRAGMA)[:\s]?\s*(no|NO)\s*(cover|COVER)``,
+# so ``# pragma:no cover``, ``# pragma no cover`` and ``# PRAGMA: NO COVER`` all exclude code.
+# This pattern is at least as broad: it matches every spelling coverage.py honours, in any case.
+_PRAGMA: Final = re.compile(r"#\s*pragma[:\s]?\s*no\s*cover", re.IGNORECASE)
+_REASON: Final = re.compile(r"\s*-\s*\S")
 
 # The closed list of coverage exclusions, asserted exactly by ``test_configuration_*``.
 EXCLUSION_PATTERNS: Final = (
@@ -28,14 +36,29 @@ EXCLUSION_PATTERNS: Final = (
     "^\\s*\\.\\.\\.\\s*$",
 )
 
+# One line per spelling that coverage.py honours as a no-cover exclusion.
+UNJUSTIFIED_PRAGMAS: Final = (
+    "value = 1  # pragma: no cover",
+    "value = 1  # pragma:no cover",
+    "value = 1  # pragma no cover",
+    "value = 1  # PRAGMA: NO COVER",
+    "value = 1  #pragma: no cover",
+)
+JUSTIFIED_PRAGMAS: Final = (
+    "value = 1  # pragma: no cover - unreachable by design",
+    "value = 1  #pragma no cover - unreachable by design",
+    "value = 1  # PRAGMA: NO COVER - unreachable by design",
+)
+
 
 def unjustified_pragmas(source: str) -> list[int]:
-    """Return the 1-based lines of ``# pragma: no cover`` comments without a reason."""
-    return [
-        number
-        for number, line in enumerate(source.splitlines(), start=1)
-        if PRAGMA in line and not _JUSTIFIED.search(line)
-    ]
+    """Return the 1-based lines of no-cover pragmas that carry no same-line reason."""
+    unjustified: list[int] = []
+    for number, line in enumerate(source.splitlines(), start=1):
+        match = _PRAGMA.search(line)
+        if match is not None and _REASON.match(line, match.end()) is None:
+            unjustified.append(number)
+    return unjustified
 
 
 def _display(path: Path) -> str:
@@ -71,12 +94,14 @@ def test_every_no_cover_pragma_has_a_reason() -> None:
     assert pragma_failures(SOURCE_ROOT) == []
 
 
-def test_pragma_without_a_reason_is_reported() -> None:
-    assert unjustified_pragmas("value = 1  # pragma: no cover\n") == [1]
+@pytest.mark.parametrize("line", UNJUSTIFIED_PRAGMAS)
+def test_pragma_without_a_reason_is_reported(line: str) -> None:
+    assert unjustified_pragmas(f"{line}\n") == [1]
 
 
-def test_pragma_with_a_reason_is_accepted() -> None:
-    assert unjustified_pragmas("value = 1  # pragma: no cover - unreachable by design\n") == []
+@pytest.mark.parametrize("line", JUSTIFIED_PRAGMAS)
+def test_pragma_with_a_reason_is_accepted(line: str) -> None:
+    assert unjustified_pragmas(f"{line}\n") == []
 
 
 def test_pragma_without_a_reason_names_the_file_and_line(tmp_path: Path) -> None:
