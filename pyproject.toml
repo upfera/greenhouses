@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "greenhouses"
+version = "0.1.0"
+description = "A vendor-neutral platform for supervised automations."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+test = ["pytest", "pytest-cov"]
+lint = ["mypy", "ruff"]
+
+[tool.uv]
+required-version = ">=0.13.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/greenhouses"]
+
+[tool.pytest.ini_options]
+addopts = "--cov=greenhouses --cov-report=xml"
+
+[tool.coverage.run]
+relative_files = true
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+  "E",
+  "F",
+  "I",
+  "B",
+  "BLE",
+  "S",
+  "SIM",
+  "UP",
+  "RUF",
+  "C90",
+  "PLR0913",
+  "PLR0912",
+  "PLR0915",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-args = 6
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
