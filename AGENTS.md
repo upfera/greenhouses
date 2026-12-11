@@ -28,6 +28,8 @@ organization's [CONTRIBUTING.md](https://github.com/upfera/.github/blob/main/CON
 - Update documentation together with the code it describes.
 - Tests must be deterministic and must not use the network.
 - Every `# noqa` and `# type: ignore` carries a reason.
+- `src/greenhouses` holds full statement and branch coverage, and every `# pragma: no cover`
+  carries a reason on the same line.
 - Never commit secrets or credentials. Local configuration belongs in `.env`, which is ignored.
 
 ## Project commands
