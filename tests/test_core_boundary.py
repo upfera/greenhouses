@@ -95,13 +95,17 @@ def _check_import_from(filename: str, node: ast.ImportFrom, package: str) -> lis
     return [violation] if violation is not None else []
 
 
+def _present_names(*names: str | None) -> tuple[str, ...]:
+    return tuple(name for name in names if name is not None)
+
+
 def _identifiers(node: ast.AST) -> tuple[str, ...]:
     if isinstance(node, ast.Name):
         return (node.id,)
     if isinstance(node, ast.Attribute):
         return (node.attr,)
     if isinstance(node, ast.alias):
-        return (node.name, node.asname) if node.asname is not None else (node.name,)
+        return _present_names(node.name, node.asname)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return (node.name,)
     if isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -109,9 +113,22 @@ def _identifiers(node: ast.AST) -> tuple[str, ...]:
     if isinstance(node, ast.arg):
         return (node.arg,)
     if isinstance(node, ast.keyword):
-        return (node.arg,) if node.arg is not None else ()
+        return _present_names(node.arg)
     if isinstance(node, ast.ExceptHandler):
-        return (node.name,) if node.name is not None else ()
+        return _present_names(node.name)
+    return _pattern_identifiers(node)
+
+
+def _pattern_identifiers(node: ast.AST) -> tuple[str, ...]:
+    """Identifiers carried by pattern-matching and type-parameter nodes."""
+    if isinstance(node, ast.MatchClass):
+        return tuple(node.kwd_attrs)
+    if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+        return _present_names(node.name)
+    if isinstance(node, ast.MatchMapping):
+        return _present_names(node.rest)
+    if isinstance(node, (ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple)):
+        return (node.name,)
     return ()
 
 
@@ -149,53 +166,78 @@ def find_violations(source: str, *, filename: str, package: str) -> list[Violati
     return violations
 
 
+# Each fixture is a ``(source, package)`` pair; ``package`` resolves relative imports.
 _REJECTED: Final = {
-    "direct import": "import forbidden\n",
-    "from import": "from forbidden import thing\n",
-    "wildcard from import": "from forbidden import *\n",
-    "relative import leaving core": "from .... import thing\n",
-    "nested in function": "def function():\n    import forbidden\n",
-    "nested in conditional": "if True:\n    import forbidden\n",
-    "importlib": "import importlib\n",
-    "importlib submodule": "import importlib.util\n",
-    "importlib wildcard": "from importlib import *\n",
-    "builtins": "import builtins\n",
-    "builtins from": "from builtins import str\n",
-    "dunder import call": '__import__("os")\n',
-    "import_module call": 'importlib.import_module("os")\n',
-    "aliased dunder import": "load = __import__\n",
-    "sys.modules lookup": 'sys.modules["builtins"]\n',
-    "eval call": 'eval("1")\n',
-    "exec call": 'exec("1")\n',
+    "direct import": ("import forbidden\n", CORE),
+    "from import": ("from forbidden import thing\n", CORE),
+    "wildcard from import": ("from forbidden import *\n", CORE),
+    "relative import leaving core": ("from .... import thing\n", CORE),
+    "relative import one level above core": ("from .. import thing\n", CORE),
+    "nested in function": ("def function():\n    import forbidden\n", CORE),
+    "nested in conditional": ("if True:\n    import forbidden\n", CORE),
+    "importlib": ("import importlib\n", CORE),
+    "importlib submodule": ("import importlib.util\n", CORE),
+    "importlib wildcard": ("from importlib import *\n", CORE),
+    "builtins": ("import builtins\n", CORE),
+    "builtins from": ("from builtins import str\n", CORE),
+    "dunder import call": ('__import__("os")\n', CORE),
+    "import_module call": ('importlib.import_module("os")\n', CORE),
+    "aliased dunder import": ("load = __import__\n", CORE),
+    "sys.modules lookup": ('sys.modules["builtins"]\n', CORE),
+    "eval call": ('eval("1")\n', CORE),
+    "exec call": ('exec("1")\n', CORE),
+    "match class keyword attribute": (
+        "import sys\nmatch sys:\n    case object(modules=m):\n        m\n",
+        CORE,
+    ),
+    "match capture name": ("match x:\n    case eval:\n        pass\n", CORE),
+    "match mapping rest": ("match x:\n    case {**modules}:\n        pass\n", CORE),
+    "match star name": ("match x:\n    case [*modules]:\n        pass\n", CORE),
+    "type parameter name": ("def f[eval]():\n    pass\n", CORE),
+    "type parameter tuple name": ("def f[*modules]():\n    pass\n", CORE),
+    "param spec name": ("def f[**modules]():\n    pass\n", CORE),
 }
 
 _ACCEPTED: Final = {
-    "stdlib import": "import os\n",
-    "stdlib submodule": "import collections.abc\n",
-    "stdlib from submodule": "from collections.abc import Mapping\n",
-    "relative within core": "from . import thing\n",
-    "relative within core submodule": "from .sub import thing\n",
+    "stdlib import": ("import os\n", CORE),
+    "stdlib submodule": ("import collections.abc\n", CORE),
+    "stdlib from submodule": ("from collections.abc import Mapping\n", CORE),
+    "relative within core": ("from . import thing\n", CORE),
+    "relative within core submodule": ("from .sub import thing\n", CORE),
+    "relative one level up within core": ("from .. import thing\n", f"{CORE}.sub"),
+    "type parameter name": ("def f[T]():\n    pass\n", CORE),
+    "match class keyword attribute": (
+        "match x:\n    case object(value=thing):\n        pass\n",
+        CORE,
+    ),
+    "match wildcard": ("match x:\n    case _:\n        pass\n", CORE),
 }
 
-FIXTURE_PACKAGE: Final = CORE
 
-
-@pytest.mark.parametrize("source", list(_REJECTED.values()), ids=list(_REJECTED))
-def test_rejected_fixture_reports_violations(source: str) -> None:
-    violations = find_violations(source, filename="fixture.py", package=FIXTURE_PACKAGE)
+@pytest.mark.parametrize(
+    ("source", "package"),
+    list(_REJECTED.values()),
+    ids=list(_REJECTED),
+)
+def test_rejected_fixture_reports_violations(source: str, package: str) -> None:
+    violations = find_violations(source, filename="fixture.py", package=package)
     assert violations, source
 
 
-@pytest.mark.parametrize("source", list(_ACCEPTED.values()), ids=list(_ACCEPTED))
-def test_accepted_fixture_has_no_violations(source: str) -> None:
-    assert find_violations(source, filename="fixture.py", package=FIXTURE_PACKAGE) == []
+@pytest.mark.parametrize(
+    ("source", "package"),
+    list(_ACCEPTED.values()),
+    ids=list(_ACCEPTED),
+)
+def test_accepted_fixture_has_no_violations(source: str, package: str) -> None:
+    assert find_violations(source, filename="fixture.py", package=package) == []
 
 
 def test_violation_names_file_line_and_construct() -> None:
     violations = find_violations(
         "import forbidden\n",
         filename="src/greenhouses/core/module.py",
-        package=FIXTURE_PACKAGE,
+        package=CORE,
     )
     assert len(violations) == 1
     rendered = str(violations[0])
@@ -207,7 +249,7 @@ def test_every_violation_in_a_file_is_reported() -> None:
     violations = find_violations(
         "import forbidden\nimport another\n",
         filename="fixture.py",
-        package=FIXTURE_PACKAGE,
+        package=CORE,
     )
     assert [violation.line for violation in violations] == [1, 2]
 
@@ -216,7 +258,7 @@ def test_nested_import_reports_the_import_line() -> None:
     violations = find_violations(
         "def function():\n    import forbidden\n",
         filename="fixture.py",
-        package=FIXTURE_PACKAGE,
+        package=CORE,
     )
     assert [violation.line for violation in violations] == [2]
 

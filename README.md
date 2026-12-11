@@ -20,8 +20,9 @@ type, port, adapter, role, configuration or runtime behaviour yet.
 
 ## Setup
 
-Requires Python `>=3.12` and uv `>=0.13.0` (`uv` is pinned in CI). From a clean
-checkout, synchronise the locked environment first:
+Requires Python `>=3.12` and uv `>=0.13.0` (`uv` is pinned in CI). No separate
+setup step is required: the canonical command below creates the locked
+environment on its first run. To synchronise the environment explicitly, run:
 
 ```sh
 uv sync --locked
