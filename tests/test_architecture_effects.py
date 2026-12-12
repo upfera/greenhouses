@@ -4,7 +4,9 @@ Each owner is a module path in a constant this module reports. Only
 ``greenhouses.adapters.http`` may import the HTTP modules, only
 ``greenhouses.adapters.process`` may import the process modules and reach for
 ``os`` process functions, and the core may not import the process-adjacent
-standard library or use the bare name ``open``. The lists are closed.
+standard library or use the bare name ``open``. A wildcard ``from os import *``
+binds every process name at once, so it is rejected at the import, outside its
+owner, like ``from os import <name>`` itself. The lists are closed.
 """
 
 from __future__ import annotations
@@ -31,6 +33,10 @@ _OS_USES: Final = {
     "aliased os": "import os as operating\noperating.system('x')\n",
     "from os import system": "from os import system\n",
     "from os import system as run": "from os import system as run\n",
+    "from os import system and popen": "from os import system, popen\n",
+    "wildcard from os": "from os import *\nsystem('x')\n",
+    "wildcard from os in function": "def run():\n    from os import *\n",
+    "wildcard from os in try": "try:\n    from os import *\nexcept ImportError:\n    pass\n",
 }
 
 # The core forbids these standard-library modules; no other area does.

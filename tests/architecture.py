@@ -501,7 +501,7 @@ def _effect_import_violations(
             )
     if source_area != PROCESS_OWNER and record.is_from and record.module == "os":
         for name in record.names:
-            if _is_process_function(name):
+            if name == "*" or _is_process_function(name):
                 violations.append(
                     Violation(
                         module,

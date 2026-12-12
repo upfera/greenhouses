@@ -73,7 +73,8 @@ area import table (each role and adapter may reach the core, the composition roo
 `greenhouses.cli`/`greenhouses.catalogue`/`greenhouses.__main__` may reach any area, and a module
 in an area the table does not name is rejected); the public face of an area (itself or a
 subpackage, never a module file inside it); the dynamic-import rules above; one owner per effect
-(only `greenhouses.adapters.http` for HTTP and `greenhouses.adapters.process` for processes); and
+(only `greenhouses.adapters.http` for HTTP and `greenhouses.adapters.process` for processes,
+including a wildcard `from os import *` that would name a process function without naming it); and
 the 600-line module limit. `pyproject.toml` declares the Ruff complexity and pylint limits
 explicitly, and a test asserts them.
 
