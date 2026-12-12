@@ -3,10 +3,13 @@
 Each owner is a module path in a constant this module reports. Only
 ``greenhouses.adapters.http`` may import the HTTP modules, only
 ``greenhouses.adapters.process`` may import the process modules and reach for
-``os`` process functions, and the core may not import the process-adjacent
-standard library or use the bare name ``open``. A wildcard ``from os import *``
-binds every process name at once, so it is rejected at the import, outside its
-owner, like ``from os import <name>`` itself. The lists are closed.
+``os`` process functions or the ``create_subprocess_exec`` /
+``create_subprocess_shell`` helpers, and the core may not import the
+process-adjacent standard library or use the bare name ``open``. A wildcard
+``from os import *`` binds every process name at once, so it is rejected at the
+import, outside its owner, like ``from os import <name>`` itself; so is a
+``from ... import`` that binds a subprocess helper, and an ``os`` module rebound
+to a local name still counts as ``os``. The lists are closed.
 """
 
 from __future__ import annotations
@@ -45,6 +48,24 @@ _CORE_ONLY_MODULES: Final = tuple(
     for module in CORE_FORBIDDEN_MODULES
     if module not in HTTP_MODULES and module not in PROCESS_MODULES
 )
+
+# Indirect routes to the process effect: a helper reached by ``from ... import``
+# (so the call is a bare name, not an attribute) and an ``os`` module rebound to a
+# local name (so the receiver is no longer the imported alias).
+_BYPASS_USES: Final = {
+    "imported helper name": (
+        "from asyncio import create_subprocess_shell\ncreate_subprocess_shell('x')\n"
+    ),
+    "imported helper alias": ("from asyncio import create_subprocess_exec as spawn\nspawn('x')\n"),
+    "imported helpers": (
+        "from asyncio import create_subprocess_exec, create_subprocess_shell as shell\n"
+        "create_subprocess_exec('x')\nshell('x')\n"
+    ),
+    "reassigned os": "import os\nother = os\nother.system('x')\n",
+    "annotated os alias": "import os\nother: object = os\nother.popen('x')\n",
+    "walrus os alias": "import os\n(other := os).system('x')\n",
+    "chained os alias": "import os\nfirst = os\nsecond = first\nsecond.execv('x', [])\n",
+}
 
 
 def _rendered(modules: Mapping[str, str]) -> str:
@@ -93,6 +114,35 @@ def test_os_process_use_outside_the_owner_is_rejected(source: str) -> None:
 def test_os_process_use_inside_the_owner_is_accepted(source: str) -> None:
     tree = build_tree({f"{PROCESS_OWNER}.py": source})
     assert tree_violations(tree) == []
+
+
+@pytest.mark.parametrize("source", list(_BYPASS_USES.values()), ids=list(_BYPASS_USES))
+def test_process_bypass_outside_the_owner_is_rejected(source: str) -> None:
+    rendered = _rendered({"greenhouses/roles/triage/mod.py": source})
+    assert rendered, "expected a violation"
+    assert PROCESS_OWNER in rendered
+
+
+@pytest.mark.parametrize("source", list(_BYPASS_USES.values()), ids=list(_BYPASS_USES))
+def test_process_bypass_inside_the_owner_is_accepted(source: str) -> None:
+    tree = build_tree({f"{PROCESS_OWNER}.py": source})
+    assert tree_violations(tree) == []
+
+
+def test_imported_helper_alias_use_is_reported_at_the_use_line() -> None:
+    modules = {
+        "greenhouses/roles/triage/mod.py": (
+            "from asyncio import create_subprocess_exec as spawn\nspawn('x')\n"
+        )
+    }
+    lines = [violation.line for violation in tree_violations(build_tree(modules))]
+    assert 2 in lines
+
+
+def test_reassigned_os_use_is_reported_at_the_use_line() -> None:
+    modules = {"greenhouses/roles/triage/mod.py": "import os\nother = os\nother.system('x')\n"}
+    violations = tree_violations(build_tree(modules))
+    assert [violation.line for violation in violations] == [3]
 
 
 @pytest.mark.parametrize("attribute", SUBPROCESS_ATTRS)

@@ -86,10 +86,12 @@ rule applies. On top of that walk, the architecture tests enforce a closed list:
   `src/greenhouses`, with no exception.
 - **One owner per effect.** Only `greenhouses.adapters.http` may reach for the
   HTTP modules, and only `greenhouses.adapters.process` may reach for the process
-  modules or `os` process functions. A wildcard `from os import *` binds every
+  modules, the `os` process functions or the `create_subprocess_exec` /
+  `create_subprocess_shell` helpers. A wildcard `from os import *` binds every
   process name at once, so it is rejected at the import outside the process owner
-  too. The core may not import the process-adjacent standard library or use the
-  bare name `open`.
+  too, as is any `from ... import` that binds a subprocess helper; an `os` module
+  rebound to a local name is still recognised as `os`. The core may not import the
+  process-adjacent standard library or use the bare name `open`.
 - **Limits.** No module under `src/` or `tests/` exceeds 600 lines, and
   `pyproject.toml` declares the Ruff complexity and pylint limits explicitly.
 

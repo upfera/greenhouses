@@ -264,16 +264,76 @@ def _imported_modules(record: ImportRecord) -> Iterator[str]:
                 yield f"{record.module}.{name}" if record.module else name
 
 
-def _os_bound_names(records: Iterable[ImportRecord]) -> frozenset[str]:
+def _os_bound_names(records: Iterable[ImportRecord], parsed: ast.AST) -> frozenset[str]:
+    """Return every local name that is bound to the ``os`` module.
+
+    ``import os`` and ``import os as alias`` bind the module directly; a simple
+    ``target = value`` assignment whose value is already such a name binds it too,
+    so ``other = os`` makes ``other.system`` an ``os`` use. Aliases chain, so the
+    closure is taken to a fixpoint.
+    """
     names: set[str] = set()
     for record in records:
         if not record.is_from and record.module.split(".")[0] == "os":
             names.add(record.alias or "os")
+    aliases = _assigned_aliases(parsed)
+    growing = True
+    while growing:
+        growing = False
+        for target, value in aliases:
+            if value in names and target not in names:
+                names.add(target)
+                growing = True
+    return frozenset(names)
+
+
+def _name_pair(target: ast.expr | None, value: ast.expr | None) -> tuple[str, str] | None:
+    """Return ``(target, value)`` when both are simple names."""
+    if isinstance(target, ast.Name) and isinstance(value, ast.Name):
+        return (target.id, value.id)
+    return None
+
+
+def _assigned_aliases(parsed: ast.AST) -> list[tuple[str, str]]:
+    """Return ``(target, value)`` for every simple ``target = value`` name binding."""
+    aliases: list[tuple[str, str]] = []
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
+            aliases.extend(
+                (target.id, node.value.id)
+                for target in node.targets
+                if isinstance(target, ast.Name)
+            )
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            pair = _name_pair(node.target, node.value)
+            if pair is not None:
+                aliases.append(pair)
+    return aliases
+
+
+def _imported_helper_names(records: Iterable[ImportRecord]) -> frozenset[str]:
+    """Return every local name a ``from ... import`` binds to a subprocess helper."""
+    names: set[str] = set()
+    for record in records:
+        if not record.is_from:
+            continue
+        for name, asname in zip(record.names, record.asnames, strict=True):
+            if name in SUBPROCESS_ATTRS:
+                names.add(asname or name)
     return frozenset(names)
 
 
 def _is_process_function(name: str) -> bool:
     return name in {"system", "popen"} or name.startswith(("spawn", "exec"))
+
+
+def _receiver_name(receiver: ast.AST) -> str | None:
+    """Return the name an attribute receiver evaluates to, unwrapping a walrus."""
+    if isinstance(receiver, ast.Name):
+        return receiver.id
+    if isinstance(receiver, ast.NamedExpr) and isinstance(receiver.value, ast.Name):
+        return receiver.value.id
+    return None
 
 
 def _effect_import_violations(
@@ -310,8 +370,25 @@ def _effect_import_violations(
     return violations
 
 
+def _helper_import_violations(
+    module: str, record: ImportRecord, source_area: str | None
+) -> list[Violation]:
+    """Reject importing a subprocess helper outside its owner, whatever it is bound to."""
+    if source_area == PROCESS_OWNER or not record.is_from:
+        return []
+    return [
+        Violation(
+            module,
+            record.line,
+            f"import of {name!r} outside the process owner {PROCESS_OWNER!r}",
+        )
+        for name in record.names
+        if name in SUBPROCESS_ATTRS
+    ]
+
+
 def _process_use_violations(
-    module: str, parsed: ast.AST, os_names: frozenset[str]
+    module: str, parsed: ast.AST, os_names: frozenset[str], helper_names: frozenset[str]
 ) -> list[Violation]:
     violations: list[Violation] = []
     for attribute, receiver, line in attributes_of(parsed):
@@ -323,11 +400,7 @@ def _process_use_violations(
                     f"use of {attribute!r} outside the process owner {PROCESS_OWNER!r}",
                 )
             )
-        elif (
-            _is_process_function(attribute)
-            and isinstance(receiver, ast.Name)
-            and receiver.id in os_names
-        ):
+        elif _is_process_function(attribute) and _receiver_name(receiver) in os_names:
             violations.append(
                 Violation(
                     module,
@@ -335,6 +408,11 @@ def _process_use_violations(
                     f"use of os.{attribute!r} outside the process owner {PROCESS_OWNER!r}",
                 )
             )
+    violations.extend(
+        Violation(module, line, f"use of {name!r} outside the process owner {PROCESS_OWNER!r}")
+        for name, line in bare_names_of(parsed)
+        if name in helper_names
+    )
     return violations
 
 
@@ -360,12 +438,14 @@ def _effect_violations(
     module: str, records: list[ImportRecord], parsed: ast.AST
 ) -> list[Violation]:
     source_area = area_of(module)
-    os_names = _os_bound_names(records)
+    os_names = _os_bound_names(records, parsed)
+    helper_names = _imported_helper_names(records)
     violations: list[Violation] = []
     for record in records:
         violations.extend(_effect_import_violations(module, record, source_area))
+        violations.extend(_helper_import_violations(module, record, source_area))
     if source_area != PROCESS_OWNER:
-        violations.extend(_process_use_violations(module, parsed, os_names))
+        violations.extend(_process_use_violations(module, parsed, os_names, helper_names))
     if source_area == CORE:
         violations.extend(_core_effect_violations(module, records, parsed))
     return violations
