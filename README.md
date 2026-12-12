@@ -14,9 +14,10 @@ decisions can be trusted even though the work runs somewhere untrusted.
 ## Status
 
 Only the package skeleton and its quality gates exist: the `greenhouses`
-distribution and its `greenhouses.core` subpackage, the test that enforces the
-core boundary, and the test, lint, CI and pull-request gates. There is no domain
-type, port, adapter, role, configuration or runtime behaviour yet.
+distribution and its `greenhouses.core` subpackage, the tests that enforce the
+core boundary and the architecture, and the test, lint, CI and pull-request
+gates. There is no domain type, port, adapter, role, configuration or runtime
+behaviour yet.
 
 ## Setup
 
@@ -48,8 +49,9 @@ uv run --locked --group lint --group test mypy --strict src tests
 
 `greenhouses.core` may import only the standard library and `greenhouses.core`
 itself. `tests/test_core_boundary.py` enforces this over the real source files
-with the `ast` module, without ever executing the code it inspects and without
-looking inside string literals. The rules are a closed list:
+through the shared walker in `tests/architecture.py`, without ever executing the
+code it inspects and without looking inside string literals. The rules are a
+closed list:
 
 1. **Static imports.** Every `import` and `from ... import`, including those
    nested in functions or conditional blocks and wildcard imports. The standard
@@ -65,3 +67,31 @@ looking inside string literals. The rules are a closed list:
 A failure names the source file, the line and the offending construct, and every
 violation in a file is reported rather than only the first. Every route outside
 these three rules is deliberately left unchecked; the list is closed on purpose.
+
+## Architecture
+
+`tests/architecture.py` walks every module under `src/greenhouses` and every
+static import — including imports nested in functions, conditional blocks and
+`try` blocks, and wildcard imports — and resolves relative imports before any
+rule applies. On top of that walk, the architecture tests enforce a closed list:
+
+- **Areas.** An area is `greenhouses.<name>` for a top-level package, or
+  `greenhouses.roles.<name>` and `greenhouses.adapters.<name>` for one role or
+  adapter. A module belongs to the deepest area that contains it, and the area
+  table says which areas it may import; a module in an area the table does not
+  name is rejected.
+- **Public face.** Across areas an import may name the area itself or a
+  subpackage, never a module file inside the area.
+- **Dynamic imports.** The three core-boundary rules above apply to the whole of
+  `src/greenhouses`, with no exception.
+- **One owner per effect.** Only `greenhouses.adapters.http` may reach for the
+  HTTP modules, and only `greenhouses.adapters.process` may reach for the process
+  modules or `os` process functions; the core may not import the process-adjacent
+  standard library or use the bare name `open`.
+- **Limits.** No module under `src/` or `tests/` exceeds 600 lines, and
+  `pyproject.toml` declares the Ruff complexity and pylint limits explicitly.
+
+Each rule is checked by reading the source, never by executing it, and a failure
+names the module, the line and the offending import or name. Like the core
+boundary, each rule is a closed list, and every route outside it is deliberately
+left unchecked.

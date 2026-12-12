@@ -5,7 +5,9 @@ parses the real core sources, plus source-string fixtures, with the ``ast``
 module. It never executes the code it inspects and never looks inside string
 literals. Every violation is reported with its file, line and construct.
 
-The rules are a closed list:
+The AST walk, the resolution of relative imports and the ``Violation`` message
+live in ``tests/architecture.py`` and are shared with the architecture tests. The
+rules here are a closed list:
 
 1. Static imports: every ``import`` and ``from ... import``, including those
    nested in functions or conditional blocks and wildcard imports. The standard
@@ -21,150 +23,13 @@ The rules are a closed list:
 
 from __future__ import annotations
 
-import ast
-import sys
-from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 import pytest
+from architecture import CORE, Violation, core_boundary_violations
 
 import greenhouses.core
-
-CORE: Final = "greenhouses.core"
-FORBIDDEN_MODULES: Final = frozenset({"importlib", "builtins"})
-FORBIDDEN_NAMES: Final = frozenset(
-    {"__import__", "__builtins__", "import_module", "modules", "eval", "exec"}
-)
-STDLIB: Final = sys.stdlib_module_names
-
-
-@dataclass(frozen=True)
-class Violation:
-    """A single boundary violation, naming the file, the line and the construct."""
-
-    filename: str
-    line: int
-    construct: str
-
-    def __str__(self) -> str:
-        return f"{self.filename}:{self.line}: {self.construct}"
-
-
-def _within_core(module: str) -> bool:
-    return module == CORE or module.startswith(f"{CORE}.")
-
-
-def _resolve_relative(package: str, level: int, module: str | None) -> str:
-    parts = package.split(".")
-    if level > len(parts):
-        return ""
-    base = ".".join(parts[: len(parts) - (level - 1)])
-    if module is None:
-        return base
-    return f"{base}.{module}" if base else module
-
-
-def _check_absolute(filename: str, line: int, module: str) -> Violation | None:
-    top_level = module.split(".")[0]
-    if top_level in FORBIDDEN_MODULES:
-        return Violation(filename, line, f"import of forbidden module {module!r}")
-    if top_level in STDLIB or _within_core(module):
-        return None
-    return Violation(filename, line, f"import of module outside the boundary {module!r}")
-
-
-def _check_import(filename: str, node: ast.Import) -> list[Violation]:
-    return [
-        violation
-        for alias in node.names
-        for violation in (_check_absolute(filename, node.lineno, alias.name),)
-        if violation is not None
-    ]
-
-
-def _check_import_from(filename: str, node: ast.ImportFrom, package: str) -> list[Violation]:
-    if node.level:
-        resolved = _resolve_relative(package, node.level, node.module)
-        if _within_core(resolved):
-            return []
-        shown = resolved or "..."
-        return [Violation(filename, node.lineno, f"relative import leaves {CORE} ({shown})")]
-    violation = _check_absolute(filename, node.lineno, node.module or "")
-    return [violation] if violation is not None else []
-
-
-def _present_names(*names: str | None) -> tuple[str, ...]:
-    return tuple(name for name in names if name is not None)
-
-
-def _identifiers(node: ast.AST) -> tuple[str, ...]:
-    if isinstance(node, ast.Name):
-        return (node.id,)
-    if isinstance(node, ast.Attribute):
-        return (node.attr,)
-    if isinstance(node, ast.alias):
-        return _present_names(node.name, node.asname)
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return (node.name,)
-    if isinstance(node, (ast.Global, ast.Nonlocal)):
-        return tuple(node.names)
-    if isinstance(node, ast.arg):
-        return (node.arg,)
-    if isinstance(node, ast.keyword):
-        return _present_names(node.arg)
-    if isinstance(node, ast.ExceptHandler):
-        return _present_names(node.name)
-    return _pattern_identifiers(node)
-
-
-def _pattern_identifiers(node: ast.AST) -> tuple[str, ...]:
-    """Identifiers carried by pattern-matching and type-parameter nodes."""
-    if isinstance(node, ast.MatchClass):
-        return tuple(node.kwd_attrs)
-    if isinstance(node, (ast.MatchAs, ast.MatchStar)):
-        return _present_names(node.name)
-    if isinstance(node, ast.MatchMapping):
-        return _present_names(node.rest)
-    if isinstance(node, (ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple)):
-        return (node.name,)
-    return ()
-
-
-def _check_names(filename: str, node: ast.AST, line: int) -> list[Violation]:
-    return [
-        Violation(filename, line, f"use of forbidden name {name!r}")
-        for name in _identifiers(node)
-        if name in FORBIDDEN_NAMES
-    ]
-
-
-def _walk(node: ast.AST, line: int) -> Iterator[tuple[ast.AST, int]]:
-    current: int = getattr(node, "lineno", line)
-    yield node, current
-    for child in ast.iter_child_nodes(node):
-        yield from _walk(child, current)
-
-
-def find_violations(source: str, *, filename: str, package: str) -> list[Violation]:
-    """Return every boundary violation in ``source``.
-
-    ``package`` is the dotted name of the package that contains the source, used
-    to resolve relative imports.
-    """
-    tree = ast.parse(source, filename=filename)
-    violations: list[Violation] = []
-    for node, line in _walk(tree, 1):
-        if isinstance(node, ast.Import):
-            violations.extend(_check_import(filename, node))
-        elif isinstance(node, ast.ImportFrom):
-            violations.extend(_check_import_from(filename, node, package))
-        else:
-            violations.extend(_check_names(filename, node, line))
-    violations.sort(key=lambda violation: (violation.line, violation.construct))
-    return violations
-
 
 # Each fixture is a ``(source, package)`` pair; ``package`` resolves relative imports.
 _REJECTED: Final = {
@@ -175,9 +40,11 @@ _REJECTED: Final = {
     "relative import one level above core": ("from .. import thing\n", CORE),
     "nested in function": ("def function():\n    import forbidden\n", CORE),
     "nested in conditional": ("if True:\n    import forbidden\n", CORE),
+    "nested in try": ("try:\n    import forbidden\nexcept ImportError:\n    pass\n", CORE),
     "importlib": ("import importlib\n", CORE),
     "importlib submodule": ("import importlib.util\n", CORE),
     "importlib wildcard": ("from importlib import *\n", CORE),
+    "importlib alias": ("import importlib as il\n", CORE),
     "builtins": ("import builtins\n", CORE),
     "builtins from": ("from builtins import str\n", CORE),
     "dunder import call": ('__import__("os")\n', CORE),
@@ -214,14 +81,17 @@ _ACCEPTED: Final = {
 }
 
 
+def _analyze(source: str, package: str) -> list[Violation]:
+    return core_boundary_violations(source, filename="fixture.py", package=package)
+
+
 @pytest.mark.parametrize(
     ("source", "package"),
     list(_REJECTED.values()),
     ids=list(_REJECTED),
 )
 def test_rejected_fixture_reports_violations(source: str, package: str) -> None:
-    violations = find_violations(source, filename="fixture.py", package=package)
-    assert violations, source
+    assert _analyze(source, package), source
 
 
 @pytest.mark.parametrize(
@@ -230,11 +100,11 @@ def test_rejected_fixture_reports_violations(source: str, package: str) -> None:
     ids=list(_ACCEPTED),
 )
 def test_accepted_fixture_has_no_violations(source: str, package: str) -> None:
-    assert find_violations(source, filename="fixture.py", package=package) == []
+    assert _analyze(source, package) == []
 
 
 def test_violation_names_file_line_and_construct() -> None:
-    violations = find_violations(
+    violations = core_boundary_violations(
         "import forbidden\n",
         filename="src/greenhouses/core/module.py",
         package=CORE,
@@ -246,7 +116,7 @@ def test_violation_names_file_line_and_construct() -> None:
 
 
 def test_every_violation_in_a_file_is_reported() -> None:
-    violations = find_violations(
+    violations = core_boundary_violations(
         "import forbidden\nimport another\n",
         filename="fixture.py",
         package=CORE,
@@ -255,7 +125,7 @@ def test_every_violation_in_a_file_is_reported() -> None:
 
 
 def test_nested_import_reports_the_import_line() -> None:
-    violations = find_violations(
+    violations = core_boundary_violations(
         "def function():\n    import forbidden\n",
         filename="fixture.py",
         package=CORE,
@@ -276,7 +146,7 @@ def test_real_core_sources_respect_the_boundary() -> None:
     repository_root = core.parents[2]
     for path in sorted(core.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
-        violations = find_violations(
+        violations = core_boundary_violations(
             source,
             filename=str(path.relative_to(repository_root)),
             package=_package_for(path, core),

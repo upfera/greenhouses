@@ -1,0 +1,136 @@
+"""Enforce one owner per effect: HTTP, processes and the core's reach outside.
+
+Each owner is a module path in a constant this module reports. Only
+``greenhouses.adapters.http`` may import the HTTP modules, only
+``greenhouses.adapters.process`` may import the process modules and reach for
+``os`` process functions, and the core may not import the process-adjacent
+standard library or use the bare name ``open``. The lists are closed.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Final
+
+import pytest
+from architecture import (
+    CORE_FORBIDDEN_MODULES,
+    HTTP_MODULES,
+    HTTP_OWNER,
+    PROCESS_MODULES,
+    PROCESS_OWNER,
+    SUBPROCESS_ATTRS,
+)
+from architecture_fixtures import build_tree, tree_violations
+
+_OS_USES: Final = {
+    "os dot system": "import os\nos.system('x')\n",
+    "os dot popen": "import os\nos.popen('x')\n",
+    "os dot spawnv": "import os\nos.spawnv(0, 'x', [])\n",
+    "os dot execv": "import os\nos.execv('x', [])\n",
+    "aliased os": "import os as operating\noperating.system('x')\n",
+    "from os import system": "from os import system\n",
+    "from os import system as run": "from os import system as run\n",
+}
+
+# The core forbids these standard-library modules; no other area does.
+_CORE_ONLY_MODULES: Final = tuple(
+    module
+    for module in CORE_FORBIDDEN_MODULES
+    if module not in HTTP_MODULES and module not in PROCESS_MODULES
+)
+
+
+def _rendered(modules: Mapping[str, str]) -> str:
+    return "\n".join(str(violation) for violation in tree_violations(build_tree(modules)))
+
+
+def test_effect_owners_are_reported() -> None:
+    assert HTTP_OWNER == "greenhouses.adapters.http"
+    assert PROCESS_OWNER == "greenhouses.adapters.process"
+
+
+@pytest.mark.parametrize("module", HTTP_MODULES)
+def test_http_module_outside_the_owner_is_rejected(module: str) -> None:
+    rendered = _rendered({"greenhouses/roles/triage/mod.py": f"import {module}\n"})
+    assert rendered, "expected a violation"
+    assert HTTP_OWNER in rendered
+
+
+@pytest.mark.parametrize("module", HTTP_MODULES)
+def test_http_module_inside_the_owner_is_accepted(module: str) -> None:
+    tree = build_tree({f"{HTTP_OWNER}.py": f"import {module}\n"})
+    assert tree_violations(tree) == []
+
+
+@pytest.mark.parametrize("module", PROCESS_MODULES)
+def test_process_module_outside_the_owner_is_rejected(module: str) -> None:
+    rendered = _rendered({"greenhouses/adapters/other.py": f"import {module}\n"})
+    assert rendered, "expected a violation"
+    assert PROCESS_OWNER in rendered
+
+
+@pytest.mark.parametrize("module", PROCESS_MODULES)
+def test_process_module_inside_the_owner_is_accepted(module: str) -> None:
+    tree = build_tree({f"{PROCESS_OWNER}.py": f"import {module}\n"})
+    assert tree_violations(tree) == []
+
+
+@pytest.mark.parametrize("source", list(_OS_USES.values()), ids=list(_OS_USES))
+def test_os_process_use_outside_the_owner_is_rejected(source: str) -> None:
+    rendered = _rendered({"greenhouses/roles/triage/mod.py": source})
+    assert rendered, "expected a violation"
+    assert PROCESS_OWNER in rendered
+
+
+@pytest.mark.parametrize("source", list(_OS_USES.values()), ids=list(_OS_USES))
+def test_os_process_use_inside_the_owner_is_accepted(source: str) -> None:
+    tree = build_tree({f"{PROCESS_OWNER}.py": source})
+    assert tree_violations(tree) == []
+
+
+@pytest.mark.parametrize("attribute", SUBPROCESS_ATTRS)
+def test_subprocess_attribute_outside_the_owner_is_rejected(attribute: str) -> None:
+    rendered = _rendered({"greenhouses/roles/triage/mod.py": f"loop.{attribute}()\n"})
+    assert rendered, "expected a violation"
+    assert PROCESS_OWNER in rendered
+
+
+@pytest.mark.parametrize("attribute", SUBPROCESS_ATTRS)
+def test_subprocess_attribute_inside_the_owner_is_accepted(attribute: str) -> None:
+    tree = build_tree({f"{PROCESS_OWNER}.py": f"loop.{attribute}()\n"})
+    assert tree_violations(tree) == []
+
+
+def test_non_os_receiver_stays_legal() -> None:
+    tree = build_tree({"greenhouses/roles/triage/mod.py": "import platform\nplatform.system()\n"})
+    assert tree_violations(tree) == []
+
+
+@pytest.mark.parametrize("module", CORE_FORBIDDEN_MODULES)
+def test_core_forbidden_module_is_rejected(module: str) -> None:
+    rendered = _rendered({"greenhouses/core/mod.py": f"import {module}\n"})
+    assert rendered, "expected a violation"
+    assert "core import of forbidden module" in rendered
+
+
+@pytest.mark.parametrize("module", _CORE_ONLY_MODULES)
+def test_non_core_forbidden_module_is_not_checked(module: str) -> None:
+    tree = build_tree({"greenhouses/roles/triage/mod.py": f"import {module}\n"})
+    assert tree_violations(tree) == []
+
+
+def test_core_bare_open_is_rejected() -> None:
+    rendered = _rendered({"greenhouses/core/mod.py": "open('x')\n"})
+    assert rendered, "expected a violation"
+    assert "open" in rendered
+
+
+def test_core_domain_attribute_open_is_accepted() -> None:
+    tree = build_tree({"greenhouses/core/mod.py": "item.open()\n"})
+    assert tree_violations(tree) == []
+
+
+def test_non_core_bare_open_is_not_checked() -> None:
+    tree = build_tree({"greenhouses/roles/triage/mod.py": "open('x')\n"})
+    assert tree_violations(tree) == []
