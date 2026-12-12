@@ -27,7 +27,8 @@ from pathlib import Path
 from typing import Final
 
 import pytest
-from architecture import CORE, Violation, core_boundary_violations
+from architecture import CORE, Violation
+from architecture_rules import core_boundary_violations
 
 import greenhouses.core
 
@@ -50,6 +51,9 @@ _REJECTED: Final = {
     "dunder import call": ('__import__("os")\n', CORE),
     "import_module call": ('importlib.import_module("os")\n', CORE),
     "aliased dunder import": ("load = __import__\n", CORE),
+    "aliased forbidden import": ("import os as modules\n", CORE),
+    "renamed forbidden from import": ("from collections import abc as exec\n", CORE),
+    "aliased forbidden from name": ("from collections import eval as evaluate\n", CORE),
     "sys.modules lookup": ('sys.modules["builtins"]\n', CORE),
     "eval call": ('eval("1")\n', CORE),
     "exec call": ('exec("1")\n', CORE),

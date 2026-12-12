@@ -13,8 +13,9 @@ from pathlib import Path
 from typing import Final
 
 import pytest
-from architecture import Violation, architecture_violations, tree_from_directory
+from architecture import Violation, tree_from_directory
 from architecture_fixtures import build_tree, tree_violations
+from architecture_rules import architecture_violations
 
 _SOURCE_ROOT: Final = Path(__file__).resolve().parents[1] / "src" / "greenhouses"
 
@@ -95,6 +96,22 @@ _REJECTED: Final = {
         {"greenhouses/roles/triage/mod.py": "import importlib as il\n"},
         "importlib",
     ),
+    "aliased forbidden import": (
+        {
+            "greenhouses/roles/triage/mod.py": (
+                "from some_module import eval as evaluate\nevaluate('1')\n"
+            )
+        },
+        "eval",
+    ),
+    "renamed forbidden import": (
+        {"greenhouses/roles/triage/mod.py": "from some_module import helper as eval\n"},
+        "eval",
+    ),
+    "aliased forbidden module import": (
+        {"greenhouses/roles/triage/mod.py": "import some_module as modules\n"},
+        "modules",
+    ),
     "area missing from the table": (
         {"greenhouses/mystery/mod.py": "import greenhouses.core\n"},
         "does not name",
@@ -103,6 +120,12 @@ _REJECTED: Final = {
 
 _ACCEPTED: Final = {
     "stdlib import": {"greenhouses/roles/triage/mod.py": "import json\n"},
+    "aliased import of an allowed name": {
+        "greenhouses/roles/triage/mod.py": "from some_module import evaluate as evaluate_name\n"
+    },
+    "import of an allowed name": {
+        "greenhouses/roles/triage/mod.py": "from some_module import evaluate\n"
+    },
     "core and its subpackages": {
         "greenhouses/roles/triage/mod.py": (
             "import greenhouses.core\nimport greenhouses.core.sub\n"
@@ -184,6 +207,19 @@ def test_imports_nested_in_functions_conditionals_and_try_are_detected() -> None
     }
     violations = tree_violations(build_tree(modules))
     assert [violation.line for violation in violations] == [2, 4, 6]
+
+
+def test_each_aliased_forbidden_import_is_reported_at_its_line() -> None:
+    modules = {
+        "greenhouses/roles/triage/mod.py": (
+            "from some_module import eval as first\nfrom some_module import helper as exec\n"
+        )
+    }
+    violations = tree_violations(build_tree(modules))
+    assert [violation.line for violation in violations] == [1, 2]
+    rendered = "\n".join(str(violation) for violation in violations)
+    assert "eval" in rendered
+    assert "exec" in rendered
 
 
 def test_relative_import_is_resolved_before_rules_apply() -> None:

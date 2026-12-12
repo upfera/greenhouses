@@ -12,7 +12,8 @@ import tomllib
 from pathlib import Path
 from typing import Final
 
-from architecture import MAX_MODULE_LINES, Violation, size_violation
+from architecture import MAX_MODULE_LINES, Violation
+from architecture_rules import size_violation
 
 _ROOT: Final = Path(__file__).resolve().parents[1]
 _PYPROJECT: Final = _ROOT / "pyproject.toml"

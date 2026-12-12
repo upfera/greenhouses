@@ -12,7 +12,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Final
 
-from architecture import SourceTree, Violation, architecture_violations
+from architecture import SourceTree, Violation
+from architecture_rules import architecture_violations
 
 _CONTAINERS: Final = frozenset({"greenhouses/roles", "greenhouses/adapters"})
 _PACKAGE_INIT: Final = '"""Support package."""\n'
