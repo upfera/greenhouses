@@ -43,6 +43,9 @@ HTTP_MODULES: Final = (
 )
 PROCESS_MODULES: Final = ("subprocess", "multiprocessing", "pty")
 SUBPROCESS_ATTRS: Final = ("create_subprocess_exec", "create_subprocess_shell")
+# Modules whose ``from X import *`` binds ``SUBPROCESS_ATTRS``: ``asyncio``
+# re-exports the helpers defined in ``asyncio.subprocess``, so both expose them.
+SUBPROCESS_HELPER_MODULES: Final = ("asyncio", "asyncio.subprocess")
 CORE_FORBIDDEN_MODULES: Final = (
     "io",
     "os",

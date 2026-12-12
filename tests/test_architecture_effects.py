@@ -8,8 +8,10 @@ Each owner is a module path in a constant this module reports. Only
 process-adjacent standard library or use the bare name ``open``. A wildcard
 ``from os import *`` binds every process name at once, so it is rejected at the
 import, outside its owner, like ``from os import <name>`` itself; so is a
-``from ... import`` that binds a subprocess helper, and an ``os`` module rebound
-to a local name still counts as ``os``. The lists are closed.
+``from ... import`` that binds a subprocess helper, a wildcard ``from asyncio
+import *`` or ``from asyncio.subprocess import *`` that binds the helpers without
+naming them, and an ``os`` module rebound to a local name still counts as ``os``.
+The lists are closed.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from architecture import (
     PROCESS_MODULES,
     PROCESS_OWNER,
     SUBPROCESS_ATTRS,
+    SUBPROCESS_HELPER_MODULES,
 )
 from architecture_fixtures import build_tree, tree_violations
 
@@ -65,6 +68,11 @@ _BYPASS_USES: Final = {
     "annotated os alias": "import os\nother: object = os\nother.popen('x')\n",
     "walrus os alias": "import os\n(other := os).system('x')\n",
     "chained os alias": "import os\nfirst = os\nsecond = first\nsecond.execv('x', [])\n",
+    "wildcard helper import": "from asyncio.subprocess import *\n",
+    "wildcard helper import and call": (
+        "from asyncio.subprocess import *\ncreate_subprocess_exec('x')\n"
+    ),
+    "wildcard asyncio import and call": "from asyncio import *\ncreate_subprocess_shell('x')\n",
 }
 
 
@@ -143,6 +151,39 @@ def test_reassigned_os_use_is_reported_at_the_use_line() -> None:
     modules = {"greenhouses/roles/triage/mod.py": "import os\nother = os\nother.system('x')\n"}
     violations = tree_violations(build_tree(modules))
     assert [violation.line for violation in violations] == [3]
+
+
+@pytest.mark.parametrize("module", SUBPROCESS_HELPER_MODULES)
+def test_wildcard_helper_import_outside_the_owner_is_rejected(module: str) -> None:
+    violations = tree_violations(
+        build_tree({"greenhouses/roles/triage/mod.py": f"from {module} import *\n"})
+    )
+    assert [violation.line for violation in violations] == [1]
+    rendered = "\n".join(str(violation) for violation in violations)
+    assert module in rendered
+    assert PROCESS_OWNER in rendered
+
+
+@pytest.mark.parametrize("module", SUBPROCESS_HELPER_MODULES)
+def test_wildcard_helper_import_inside_the_owner_is_accepted(module: str) -> None:
+    tree = build_tree({f"{PROCESS_OWNER}.py": f"from {module} import *\n"})
+    assert tree_violations(tree) == []
+
+
+@pytest.mark.parametrize("attribute", SUBPROCESS_ATTRS)
+def test_wildcard_helper_import_flags_the_subsequent_call(attribute: str) -> None:
+    modules = {
+        "greenhouses/roles/triage/mod.py": (f"from asyncio.subprocess import *\n{attribute}('x')\n")
+    }
+    violations = tree_violations(build_tree(modules))
+    assert [violation.line for violation in violations] == [1, 2]
+    rendered = "\n".join(str(violation) for violation in violations)
+    assert attribute in rendered
+
+
+def test_unrelated_wildcard_import_stays_legal() -> None:
+    tree = build_tree({"greenhouses/roles/triage/mod.py": "from collections import *\n"})
+    assert tree_violations(tree) == []
 
 
 @pytest.mark.parametrize("attribute", SUBPROCESS_ATTRS)

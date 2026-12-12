@@ -89,7 +89,9 @@ rule applies. On top of that walk, the architecture tests enforce a closed list:
   modules, the `os` process functions or the `create_subprocess_exec` /
   `create_subprocess_shell` helpers. A wildcard `from os import *` binds every
   process name at once, so it is rejected at the import outside the process owner
-  too, as is any `from ... import` that binds a subprocess helper; an `os` module
+  too, as is any `from ... import` that binds a subprocess helper; a wildcard
+  `from asyncio import *` or `from asyncio.subprocess import *` binds those
+  helpers without naming them and is rejected the same way; an `os` module
   rebound to a local name is still recognised as `os`. The core may not import the
   process-adjacent standard library or use the bare name `open`.
 - **Limits.** No module under `src/` or `tests/` exceeds 600 lines, and

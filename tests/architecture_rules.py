@@ -27,6 +27,7 @@ from architecture import (
     PROCESS_OWNER,
     STDLIB,
     SUBPROCESS_ATTRS,
+    SUBPROCESS_HELPER_MODULES,
     ImportRecord,
     SourceTree,
     Violation,
@@ -312,11 +313,17 @@ def _assigned_aliases(parsed: ast.AST) -> list[tuple[str, str]]:
 
 
 def _imported_helper_names(records: Iterable[ImportRecord]) -> frozenset[str]:
-    """Return every local name a ``from ... import`` binds to a subprocess helper."""
+    """Return every local name a ``from ... import`` binds to a subprocess helper.
+
+    A wildcard from a module that re-exports the helpers binds them all without
+    naming any, so every ``SUBPROCESS_ATTRS`` name is introduced.
+    """
     names: set[str] = set()
     for record in records:
         if not record.is_from:
             continue
+        if record.module in SUBPROCESS_HELPER_MODULES and "*" in record.names:
+            names.update(SUBPROCESS_ATTRS)
         for name, asname in zip(record.names, record.asnames, strict=True):
             if name in SUBPROCESS_ATTRS:
                 names.add(asname or name)
@@ -376,6 +383,15 @@ def _helper_import_violations(
     """Reject importing a subprocess helper outside its owner, whatever it is bound to."""
     if source_area == PROCESS_OWNER or not record.is_from:
         return []
+    if record.module in SUBPROCESS_HELPER_MODULES and "*" in record.names:
+        return [
+            Violation(
+                module,
+                record.line,
+                f"wildcard import of {record.module!r} binds subprocess helpers "
+                f"outside the process owner {PROCESS_OWNER!r}",
+            )
+        ]
     return [
         Violation(
             module,
