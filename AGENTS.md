@@ -47,9 +47,9 @@ test suite. Everything else in the selected Ruff rule set applies everywhere.
 ## Core boundary
 
 `greenhouses.core` may import only the standard library and `greenhouses.core` itself.
-`tests/test_core_boundary.py` enforces this over the real source files with the `ast` module,
-without ever executing the code it inspects and without looking inside string literals. The rules
-are a closed list:
+`tests/test_core_boundary.py` enforces this over the real source files through the shared walker in
+`tests/architecture.py`, without ever executing the code it inspects and without looking inside
+string literals. The rules are a closed list:
 
 1. **Static imports.** Every `import` and `from ... import`, including those nested in functions or
    conditional blocks and wildcard imports. The standard library is recognised by top-level module
@@ -64,6 +64,20 @@ A failure names the source file, the line and the offending construct, and every
 file is reported rather than only the first. Every route outside these three rules is deliberately
 left unchecked; the list is closed on purpose, and a reviewer must not request changes for routes
 outside it.
+
+## Architecture
+
+`tests/architecture.py` shares the AST walk, relative-import resolution and violation message with
+the architecture tests. Over the whole of `src/greenhouses` those tests enforce a closed list: the
+area import table (each role and adapter may reach the core, the composition root
+`greenhouses.cli`/`greenhouses.catalogue`/`greenhouses.__main__` may reach any area, and a module
+in an area the table does not name is rejected); the public face of an area (itself or a
+subpackage, never a module file inside it); the dynamic-import rules above; one owner per effect
+(only `greenhouses.adapters.http` for HTTP and `greenhouses.adapters.process` for processes,
+including a wildcard `from os import *` that would name a process function without naming it, a
+`from ... import` that binds a `create_subprocess_exec`/`create_subprocess_shell` helper, and an
+`os` module rebound to a local name); and the 600-line module limit. `pyproject.toml` declares the
+Ruff complexity and pylint limits explicitly, and a test asserts them.
 
 ## More context
 
