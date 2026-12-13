@@ -3,7 +3,9 @@
 The resolved item must carry the reference the trigger named: a source that returns
 another item is a contract violation and ends the run ``failed``. The runtime also
 re-reads the item just before publishing, so content that changed during the
-execution ends the run ``stale`` instead of being published.
+execution ends the run ``stale`` instead of being published. The re-read applies
+the same content-integrity check as resolution, so changed content returned under
+an unchanged revision field cannot slip through.
 """
 
 from __future__ import annotations
@@ -97,6 +99,12 @@ def _changed_item() -> WorkItem:
     return WorkItem(sample_work_item().reference, revision_of(content), content)
 
 
+def _rewritten_item() -> WorkItem:
+    """Changed content that still claims the scanned revision field."""
+    scanned = sample_work_item()
+    return WorkItem(scanned.reference, scanned.revision, {"message": "rewritten"})
+
+
 def test_event_source_returning_another_item_ends_failed() -> None:
     publisher = InMemoryPublisher()
     runs = InMemoryRunStateStore()
@@ -145,6 +153,35 @@ def test_event_item_changed_during_the_execution_ends_stale() -> None:
     ports = replace(
         _ports(),
         source=_ChangingSource(scanned, _changed_item()),
+        publisher=publisher,
+    )
+    finalization = run(event_trigger(scanned.reference, 1), ports)
+    assert finalization.outcome is Outcome.STALE
+    assert finalization.detail == "StaleError"
+    assert publisher.published == []
+
+
+def test_scan_item_rewritten_under_the_same_revision_ends_stale() -> None:
+    scanned = sample_work_item()
+    publisher = InMemoryPublisher()
+    ports = replace(
+        _ports(),
+        source=_ChangingSource(scanned, _rewritten_item()),
+        publisher=publisher,
+    )
+    finalization = run(scan_trigger(scanned), ports)
+    assert finalization.outcome is Outcome.STALE
+    assert finalization.detail == "StaleError"
+    assert finalization.states[-2] is RunState.ARTIFACT_PERSISTED
+    assert publisher.published == []
+
+
+def test_event_item_rewritten_under_the_same_revision_ends_stale() -> None:
+    scanned = sample_work_item()
+    publisher = InMemoryPublisher()
+    ports = replace(
+        _ports(),
+        source=_ChangingSource(scanned, _rewritten_item()),
         publisher=publisher,
     )
     finalization = run(event_trigger(scanned.reference, 1), ports)

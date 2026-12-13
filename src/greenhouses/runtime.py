@@ -6,12 +6,14 @@ arrive. The runtime never lets an error escape: it maps the error to a terminal
 outcome, records the run and returns the finalization. A failure of the
 ``resolved`` step itself (the work-item source read) leaves no record by design.
 
-Freshness is checked twice. At ``resolved`` the item must carry the reference the
-trigger named and its revision must describe its own content, and a scan trigger
-must still derive the key it was keyed with. Before the side effect, ``validated``
-re-reads the item and requires the same reference and the revision the run started
-with. A reference mismatch is a source contract violation and ends the run
-``failed``; changed content ends it ``stale``, so stale content is never published.
+Freshness is checked twice, with the same content-integrity invariant. At
+``resolved`` the item must carry the reference the trigger named and its revision
+must describe its own content, and a scan trigger must still derive the key it was
+keyed with. Before the side effect, ``validated`` re-reads the item and applies the
+same checks before requiring the revision the run started with. A reference
+mismatch is a source contract violation and ends the run ``failed``; changed
+content, including content returned under a stale revision field, ends it
+``stale``, so stale content is never published.
 """
 
 from __future__ import annotations
@@ -65,12 +67,12 @@ def verify_reference(trigger: Trigger, item: WorkItem) -> None:
 
 
 def verify_revision(trigger: Trigger, item: WorkItem) -> None:
-    """The ``resolved`` step's checks: an item that no longer matches ends ``stale``.
+    """The checks shared by ``resolved`` and ``validated``: a mismatch ends ``stale``.
 
     The item's revision must still describe its own content — a source that returns
     changed content under the old revision field is rejected — and recomputing the
-    scan key from the re-read item must match the trigger's key, so a run never
-    publishes newer content under a stale key.
+    scan key from the item must match the trigger's key, so a run never publishes
+    newer content under a stale key.
     """
     if item.revision != revision_of(item.content):
         raise StaleError("the work item's revision does not describe its content")
@@ -127,11 +129,15 @@ def validate(ports: Ports, trigger: Trigger, item: WorkItem, artifact: ResultArt
     """The ``validated`` step: re-read the item, then let the role validate.
 
     The execution may have taken the whole budget, so the current item is read
-    again: the same reference must still resolve and its revision must be the one
-    the run started with, or the run ends ``stale`` instead of publishing.
+    again: the same reference must still resolve, its revision must describe its
+    own content, and it must be the revision the run started with, or the run ends
+    ``stale`` instead of publishing. The content-integrity check is the same one
+    ``resolved`` applies, so changed content returned under an unchanged revision
+    field cannot pass.
     """
     current = ports.source.read(trigger.reference)
     verify_reference(trigger, current)
+    verify_revision(trigger, current)
     if current.revision != item.revision:
         raise StaleError("the work item changed during the execution")
     ports.role.validate(item, artifact)
