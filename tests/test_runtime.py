@@ -25,7 +25,9 @@ from greenhouses.core import (
     Trigger,
     WorkItem,
     WorkItemRef,
+    event_trigger,
     parse_artifact,
+    revision_of,
     scan_trigger,
 )
 from greenhouses.fakes import (
@@ -139,6 +141,25 @@ class _NeverFinishingExecutor:
         self.stops += 1
 
 
+class _SuccessOnFirstPollExecutor:
+    """Reports success on the first poll and counts the stops."""
+
+    def __init__(self) -> None:
+        self.stops = 0
+
+    def start(self, request: Mapping[str, str]) -> str:
+        return "handle"
+
+    def poll(self, handle: str) -> ExecutorStatus:
+        return ExecutorStatus.SUCCEEDED
+
+    def result(self, handle: str) -> str:
+        return sample_artifact_text()
+
+    def stop(self, handle: str) -> None:
+        self.stops += 1
+
+
 class _RaisingArtifactStore:
     def __init__(self, error: BaseException) -> None:
         self._error = error
@@ -217,6 +238,49 @@ def test_source_failure_leaves_no_record() -> None:
     assert finalization.states == ()
     assert runs.get(trigger.key) is None
     assert publisher.published == []
+
+
+def test_changed_item_between_scan_and_resolution_ends_stale() -> None:
+    scanned = sample_work_item()
+    changed = WorkItem(
+        reference=scanned.reference,
+        revision=revision_of({"message": "changed"}),
+        content={"message": "changed"},
+    )
+    publisher = InMemoryPublisher()
+    runs = InMemoryRunStateStore()
+    ports = replace(
+        _wired_ports(),
+        source=InMemoryWorkItemSource(changed),
+        publisher=publisher,
+        runs=runs,
+    )
+    trigger = scan_trigger(scanned)
+    finalization = run(trigger, ports)
+    assert finalization.outcome is Outcome.STALE
+    assert finalization.detail == "StaleError"
+    assert finalization.states == (RunState.RECEIVED, RunState.RESOLVED, RunState.FINALIZED)
+    assert publisher.published == []
+    assert runs.get(trigger.key) == finalization
+
+
+def test_unchanged_scan_still_publishes() -> None:
+    publisher = InMemoryPublisher()
+    ports = replace(_wired_ports(), publisher=publisher)
+    finalization = run(_trigger(), ports)
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert finalization.states == tuple(RunState)
+    assert len(publisher.published) == 1
+
+
+def test_event_trigger_has_no_scan_revision_to_verify() -> None:
+    publisher = InMemoryPublisher()
+    ports = replace(_wired_ports(), publisher=publisher)
+    trigger = event_trigger(sample_work_item().reference, 1)
+    finalization = run(trigger, ports)
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert finalization.states == tuple(RunState)
+    assert len(publisher.published) == 1
 
 
 def test_non_domain_error_records_only_the_type_name() -> None:
@@ -360,6 +424,20 @@ def test_spent_budget_stops_the_executor_once_without_sleeping() -> None:
     assert finalization.outcome is Outcome.FAILED
     assert finalization.detail == "ExecutionError"
     assert finalization.states[-2] is RunState.GRANTED
+
+
+def test_success_after_the_budget_is_spent_ends_failed() -> None:
+    executor = _SuccessOnFirstPollExecutor()
+    publisher = InMemoryPublisher()
+    clock = FakeClock(start=0.0, step=1.0)
+    ports = replace(_wired_ports(), executor=executor, clock=clock, publisher=publisher)
+    finalization = run(_trigger(), ports, budget=1.0)
+    assert executor.stops == 1
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "ExecutionError"
+    assert finalization.states[-2] is RunState.GRANTED
+    assert RunState.PUBLISHED not in finalization.states
+    assert publisher.published == []
 
 
 def test_budget_is_one_named_constant() -> None:

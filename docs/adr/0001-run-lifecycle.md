@@ -35,6 +35,12 @@ it to a terminal outcome, records the run as `finalized` and returns. A failure 
 the `resolved` step itself — the work-item source read — leaves no record at all,
 because a run that never resolved a work item is not a unit of work worth keeping.
 
+A scan trigger's key is the revision the scan saw. Once the work item is resolved,
+the runtime recomputes that key from the re-read item and compares it to the
+trigger's; a difference means the item moved on, so the run ends `stale` with a
+record instead of executing the newer content under the old key. An event trigger
+carries no revision to check, so only a scan is validated this way.
+
 ## Consequences
 
 - Walking the table in a test proves completeness: every allowed move succeeds,

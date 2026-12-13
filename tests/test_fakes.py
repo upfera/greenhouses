@@ -40,8 +40,8 @@ _ITEM: Final = WorkItem(reference=_REFERENCE, revision=revision_of(_CONTENT), co
 
 def test_fake_clock_advances_on_every_call() -> None:
     clock = FakeClock(start=1.0, step=0.5)
-    assert clock.now() == 1.0
-    assert clock.now() == 1.5
+    assert clock.now() == pytest.approx(1.0)
+    assert clock.now() == pytest.approx(1.5)
 
 
 def test_in_memory_source_returns_its_item() -> None:

@@ -5,6 +5,8 @@ function per step. ``leased`` and ``granted`` are explicit no-ops until their po
 arrive. The runtime never lets an error escape: it maps the error to a terminal
 outcome, records the run and returns the finalization. A failure of the
 ``resolved`` step itself (the work-item source read) leaves no record by design.
+A scan whose re-read item no longer matches the revision the scan keyed on ends
+``stale`` with a record, so stale content is never published under an old key.
 """
 
 from __future__ import annotations
@@ -23,11 +25,14 @@ from greenhouses.core import (
     ResultArtifact,
     RunState,
     RunStateStore,
+    StaleError,
     Trigger,
+    TriggerSource,
     WorkItem,
     advance,
     outcome_for,
     parse_artifact,
+    scan_trigger,
 )
 
 # The execution budget, in seconds, measured from the ``prepared`` instant. The
@@ -38,6 +43,17 @@ EXECUTION_BUDGET: Final = 600.0
 def resolve(ports: Ports, trigger: Trigger) -> WorkItem:
     """The ``resolved`` step: read the current work item."""
     return ports.source.read(trigger.reference)
+
+
+def verify_revision(trigger: Trigger, item: WorkItem) -> None:
+    """The ``resolved`` step's check: a scan whose item changed ends ``stale``.
+
+    A scan trigger's key is the revision it saw. Recomputing that key from the
+    re-read item and comparing it to the trigger's key proves the item has not
+    moved on, so a run never publishes newer content under a stale key.
+    """
+    if trigger.source is TriggerSource.SCAN and scan_trigger(item).key != trigger.key:
+        raise StaleError("the work item changed since it was scanned")
 
 
 def configure(ports: Ports, item: WorkItem) -> Mapping[str, str]:
@@ -65,11 +81,11 @@ def execute(ports: Ports, request: Mapping[str, str], deadline: float) -> str:
     handle = ports.executor.start(request)
     while True:
         status = ports.executor.poll(handle)
-        if status is not ExecutorStatus.RUNNING:
-            break
         if ports.clock.now() >= deadline:
             ports.executor.stop(handle)
             raise ExecutionError("the execution budget is spent")
+        if status is not ExecutorStatus.RUNNING:
+            break
     if status is ExecutorStatus.SUCCEEDED:
         return ports.executor.result(handle)
     raise ExecutionError(f"the executor ended {status.value}")
@@ -142,6 +158,7 @@ def run(trigger: Trigger, ports: Ports, budget: float = EXECUTION_BUDGET) -> Fin
     _advance(states, RunState.RESOLVED)
     detail: str | None = None
     try:
+        verify_revision(trigger, item)
         outcome = _walk(trigger, item, ports, budget, states)
     except Exception as error:  # noqa: BLE001 - every escaping error maps to an outcome
         outcome = outcome_for(error)

@@ -35,7 +35,9 @@ that may reach outside the core.
 The runtime polls the executor within an execution budget read from the clock, a
 single named constant `EXECUTION_BUDGET` in `greenhouses.runtime`. The loop never
 sleeps; the real wait belongs to a future executor adapter. When the budget is spent
-the runtime calls `stop` and the run ends `failed`.
+the runtime calls `stop` and the run ends `failed`. The deadline is checked before a
+terminal status is accepted, so a success reported at or after the deadline is not
+taken: the budget bounds the work whatever the final status says.
 
 ## Consequences
 
