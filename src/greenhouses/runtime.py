@@ -5,16 +5,13 @@ function per step. ``leased`` and ``granted`` are explicit no-ops until their po
 arrive. The runtime never lets an error escape: it maps the error to a terminal
 outcome, records the run and returns the finalization. A failure of the
 ``resolved`` step itself (the work-item source read) leaves no record by design.
-A resolved item whose revision no longer describes its content, or a scan whose
-re-read item no longer matches the revision the scan keyed on, ends ``stale`` with
-a record, so stale content is never published under an old key.
 
-The trigger key is the run id. Before any step the runtime atomically claims that
-key in the run-state store: a key that already has a record returns that record
-as-is, a simultaneous call cannot execute or publish the same unit of work twice,
-and the claim is released once the run is over. Publishing is idempotent per run
-id, so a completion whose record was lost can be retried without a second side
-effect.
+Freshness is checked twice. At ``resolved`` the item must carry the reference the
+trigger named and its revision must describe its own content, and a scan trigger
+must still derive the key it was keyed with. Before the side effect, ``validated``
+re-reads the item and requires the same reference and the revision the run started
+with. A reference mismatch is a source contract violation and ends the run
+``failed``; changed content ends it ``stale``, so stale content is never published.
 """
 
 from __future__ import annotations
@@ -25,7 +22,6 @@ from typing import Final
 
 from greenhouses.core import (
     ArtifactError,
-    ConcurrentRunError,
     ExecutionError,
     ExecutorStatus,
     Finalization,
@@ -34,6 +30,7 @@ from greenhouses.core import (
     ResultArtifact,
     RunState,
     RunStateStore,
+    SourceError,
     StaleError,
     Trigger,
     TriggerSource,
@@ -55,14 +52,25 @@ def resolve(ports: Ports, trigger: Trigger) -> WorkItem:
     return ports.source.read(trigger.reference)
 
 
-def verify_revision(trigger: Trigger, item: WorkItem) -> None:
-    """The ``resolved`` step's check: an item that no longer matches ends ``stale``.
+def verify_reference(trigger: Trigger, item: WorkItem) -> None:
+    """Reject an item a source returned for a reference the trigger did not name.
 
-    A scan trigger's key is the revision it saw. The item's revision must still
-    describe its own content — a source that returns changed content under the old
-    revision field is rejected — and recomputing the scan key from the re-read item
-    must match the trigger's key. Together those prove the item has not moved on,
-    so a run never publishes newer content under a stale key.
+    Returning another item is a source contract violation, not content that moved
+    on, so the run ends ``failed`` rather than ``stale``.
+    """
+    if item.reference != trigger.reference:
+        raise SourceError(
+            f"the source returned {item.reference.id!r}, not {trigger.reference.id!r}"
+        )
+
+
+def verify_revision(trigger: Trigger, item: WorkItem) -> None:
+    """The ``resolved`` step's checks: an item that no longer matches ends ``stale``.
+
+    The item's revision must still describe its own content — a source that returns
+    changed content under the old revision field is rejected — and recomputing the
+    scan key from the re-read item must match the trigger's key, so a run never
+    publishes newer content under a stale key.
     """
     if item.revision != revision_of(item.content):
         raise StaleError("the work item's revision does not describe its content")
@@ -115,14 +123,23 @@ def persist(ports: Ports, run_id: str, text: str) -> ResultArtifact:
     return artifact
 
 
-def validate(ports: Ports, item: WorkItem, artifact: ResultArtifact) -> None:
-    """The ``validated`` step: the role validates the artifact."""
+def validate(ports: Ports, trigger: Trigger, item: WorkItem, artifact: ResultArtifact) -> None:
+    """The ``validated`` step: re-read the item, then let the role validate.
+
+    The execution may have taken the whole budget, so the current item is read
+    again: the same reference must still resolve and its revision must be the one
+    the run started with, or the run ends ``stale`` instead of publishing.
+    """
+    current = ports.source.read(trigger.reference)
+    verify_reference(trigger, current)
+    if current.revision != item.revision:
+        raise StaleError("the work item changed during the execution")
     ports.role.validate(item, artifact)
 
 
-def publish(ports: Ports, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None:
-    """The ``published`` step: the publisher performs the side effect once per run."""
-    ports.publisher.publish(run_id, item, artifact)
+def publish(ports: Ports, item: WorkItem, artifact: ResultArtifact) -> None:
+    """The ``published`` step: the publisher performs the side effect."""
+    ports.publisher.publish(item, artifact)
 
 
 def _advance(states: list[RunState], target: RunState) -> None:
@@ -136,12 +153,6 @@ def _record(runs: RunStateStore, run_id: str, finalization: Finalization) -> Non
     """Store the finalization, letting no store failure escape the runtime."""
     with contextlib.suppress(Exception):
         runs.put(run_id, finalization)
-
-
-def _release(runs: RunStateStore, run_id: str) -> None:
-    """Release the claim, letting no store failure escape the runtime."""
-    with contextlib.suppress(Exception):
-        runs.release(run_id)
 
 
 def _finalize(
@@ -170,9 +181,9 @@ def _walk(
     _advance(states, RunState.EXECUTING)
     artifact = persist(ports, trigger.key, text)
     _advance(states, RunState.ARTIFACT_PERSISTED)
-    validate(ports, item, artifact)
+    validate(ports, trigger, item, artifact)
     _advance(states, RunState.VALIDATED)
-    publish(ports, trigger.key, item, artifact)
+    publish(ports, item, artifact)
     _advance(states, RunState.PUBLISHED)
     return Outcome.PUBLISHED
 
@@ -180,35 +191,21 @@ def _walk(
 def run(trigger: Trigger, ports: Ports, budget: float = EXECUTION_BUDGET) -> Finalization:
     """Walk ``trigger`` through every state and say how the run ended.
 
-    The trigger key is the run id. Before any work the runtime atomically claims
-    that key, so a key that already has a record returns that record as-is and a
-    simultaneous call cannot execute or publish the same unit of work twice. The
-    claim is released once the run is over, and publishing is idempotent per run
-    id, so even a completion whose record was lost cannot repeat the side effect.
+    The trigger key is the run id the finalization is recorded under.
     """
     states: list[RunState] = []
     try:
-        completed = ports.runs.claim(trigger.key)
-    except ConcurrentRunError:
-        return Finalization(Outcome.FAILED, (), ConcurrentRunError.__name__)
-    except Exception as error:  # noqa: BLE001 - a store failure ends the run, never escapes
-        return _finalize(ports, trigger.key, states, outcome_for(error), type(error).__name__)
-    if completed is not None:
-        return completed
+        item = resolve(ports, trigger)
+    except Exception as error:  # noqa: BLE001 - a source failure leaves no record
+        return Finalization(Outcome.FAILED, (), type(error).__name__)
+    _advance(states, RunState.RECEIVED)
+    _advance(states, RunState.RESOLVED)
+    detail: str | None = None
     try:
-        try:
-            item = resolve(ports, trigger)
-        except Exception as error:  # noqa: BLE001 - a source failure leaves no record
-            return Finalization(Outcome.FAILED, (), type(error).__name__)
-        _advance(states, RunState.RECEIVED)
-        _advance(states, RunState.RESOLVED)
-        detail: str | None = None
-        try:
-            verify_revision(trigger, item)
-            outcome = _walk(trigger, item, ports, budget, states)
-        except Exception as error:  # noqa: BLE001 - every escaping error maps to an outcome
-            outcome = outcome_for(error)
-            detail = type(error).__name__
-        return _finalize(ports, trigger.key, states, outcome, detail)
-    finally:
-        _release(ports.runs, trigger.key)
+        verify_reference(trigger, item)
+        verify_revision(trigger, item)
+        outcome = _walk(trigger, item, ports, budget, states)
+    except Exception as error:  # noqa: BLE001 - every escaping error maps to an outcome
+        outcome = outcome_for(error)
+        detail = type(error).__name__
+    return _finalize(ports, trigger.key, states, outcome, detail)

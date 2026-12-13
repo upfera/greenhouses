@@ -31,14 +31,9 @@ class WorkItemSource(Protocol):
 
 
 class Publisher(Protocol):
-    """Performs the side effect under the supervisor's own identity.
+    """Performs the side effect under the supervisor's own identity."""
 
-    Publishing is idempotent per ``run_id``: publishing the same run twice is a
-    no-op, so a completion whose record was lost can be retried without a second
-    side effect.
-    """
-
-    def publish(self, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None: ...
+    def publish(self, item: WorkItem, artifact: ResultArtifact) -> None: ...
 
 
 class Executor(Protocol):
@@ -62,30 +57,11 @@ class ArtifactStore(Protocol):
 
 
 class RunStateStore(Protocol):
-    """Persists a finalization by run id and arbitrates concurrent runs.
-
-    ``claim`` is the atomic idempotency boundary: one caller owns a run id at a
-    time, so two simultaneous calls for the same trigger cannot both execute and
-    publish. A claimed id is released with ``release`` once the caller has
-    recorded its finalization, or abandoned it.
-    """
+    """Persists a finalization by run id."""
 
     def get(self, run_id: str) -> Finalization | None: ...
 
     def put(self, run_id: str, finalization: Finalization) -> None: ...
-
-    def claim(self, run_id: str) -> Finalization | None:
-        """Atomically claim ``run_id`` for the calling run.
-
-        Return the recorded finalization when the run already completed, or
-        ``None`` after reserving the id for the caller. Raise ``ConcurrentRunError``
-        when an in-flight run already owns the id.
-        """
-        ...
-
-    def release(self, run_id: str) -> None:
-        """Release the caller's claim on ``run_id`` without recording a run."""
-        ...
 
 
 class Clock(Protocol):

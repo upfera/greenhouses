@@ -10,7 +10,6 @@ import pytest
 
 from greenhouses.core import (
     ArtifactError,
-    ConcurrentRunError,
     DeniedError,
     DomainError,
     ExecutionError,
@@ -21,6 +20,7 @@ from greenhouses.core import (
     Ports,
     ResultArtifact,
     RunState,
+    SourceError,
     StaleError,
     SupersededError,
     Trigger,
@@ -189,18 +189,12 @@ class _RaisingRunStateStore:
     def put(self, run_id: str, finalization: Finalization) -> None:
         raise self._error
 
-    def claim(self, run_id: str) -> Finalization | None:
-        raise self._error
-
-    def release(self, run_id: str) -> None:
-        raise self._error
-
 
 class _RaisingPublisher:
     def __init__(self, error: BaseException) -> None:
         self._error = error
 
-    def publish(self, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None:
+    def publish(self, item: WorkItem, artifact: ResultArtifact) -> None:
         raise self._error
 
 
@@ -323,20 +317,6 @@ def test_unchanged_scan_still_publishes() -> None:
     assert finalization.outcome is Outcome.PUBLISHED
     assert finalization.states == tuple(RunState)
     assert len(publisher.published) == 1
-
-
-def test_run_state_store_read_failure_ends_finalized_without_publishing() -> None:
-    publisher = InMemoryPublisher()
-    ports = replace(
-        _wired_ports(),
-        runs=_RaisingRunStateStore(RuntimeError("store down")),
-        publisher=publisher,
-    )
-    finalization = run(_trigger(), ports)
-    assert finalization.outcome is Outcome.FAILED
-    assert finalization.detail == "RuntimeError"
-    assert finalization.states == (RunState.FINALIZED,)
-    assert publisher.published == []
 
 
 def test_event_trigger_has_no_scan_revision_to_verify() -> None:
@@ -513,4 +493,4 @@ def test_budget_is_one_named_constant() -> None:
 def test_execution_error_is_not_a_domain_error() -> None:
     assert not issubclass(ExecutionError, DomainError)
     assert not issubclass(ArtifactError, DomainError)
-    assert not issubclass(ConcurrentRunError, DomainError)
+    assert not issubclass(SourceError, DomainError)

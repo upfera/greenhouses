@@ -7,7 +7,6 @@ from typing import Final
 import pytest
 
 from greenhouses.core import (
-    ConcurrentRunError,
     DeniedError,
     ExecutorStatus,
     Finalization,
@@ -60,16 +59,16 @@ def test_in_memory_source_rejects_another_reference() -> None:
 def test_in_memory_publisher_records_publications() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish("run", _ITEM, artifact)
+    publisher.publish(_ITEM, artifact)
     assert publisher.published == [(_ITEM, artifact)]
 
 
-def test_in_memory_publisher_publishes_once_per_run_id() -> None:
+def test_in_memory_publisher_records_every_publication() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish("run", _ITEM, artifact)
-    publisher.publish("run", _ITEM, artifact)
-    assert publisher.published == [(_ITEM, artifact)]
+    publisher.publish(_ITEM, artifact)
+    publisher.publish(_ITEM, artifact)
+    assert publisher.published == [(_ITEM, artifact), (_ITEM, artifact)]
 
 
 def test_in_memory_executor_reports_success() -> None:
@@ -90,22 +89,10 @@ def test_in_memory_artifact_store_round_trip() -> None:
 
 def test_in_memory_run_state_store_round_trip() -> None:
     store = InMemoryRunStateStore()
-    finalization = run(scan_trigger(_ITEM), sample_ports())
+    finalization = Finalization(Outcome.PUBLISHED, (RunState.FINALIZED,))
     assert store.get("run") is None
     store.put("run", finalization)
     assert store.get("run") == finalization
-
-
-def test_in_memory_run_state_store_claims_atomically() -> None:
-    store = InMemoryRunStateStore()
-    assert store.claim("run") is None
-    with pytest.raises(ConcurrentRunError):
-        store.claim("run")
-    store.release("run")
-    assert store.claim("run") is None
-    finalization = Finalization(Outcome.PUBLISHED, (RunState.FINALIZED,))
-    store.put("run", finalization)
-    assert store.claim("run") == finalization
 
 
 def test_echo_role_builds_the_request_and_validates_a_match() -> None:

@@ -35,21 +35,17 @@ it to a terminal outcome, records the run as `finalized` and returns. A failure 
 the `resolved` step itself — the work-item source read — leaves no record at all,
 because a run that never resolved a work item is not a unit of work worth keeping.
 
-A scan trigger's key is the revision the scan saw. Once the work item is resolved,
-the runtime verifies that the item's own revision still describes its content and,
-for a scan, recomputes the key from the re-read item and compares it to the
-trigger's. Either check failing means the item moved on, so the run ends `stale`
-with a record instead of executing newer content under the old key. An event
-trigger carries no scanned revision, but its resolved item is still checked
-against its own content.
-
-The trigger key is also the run id. Before doing any work the runtime atomically
-claims that key in the run-state store. A key that already has a record returns
-that record unchanged; a simultaneous call for the same key is turned away instead
-of executing; and the claim is released once the run is over. The same unit of work
-is therefore never executed or published twice. Publishing is idempotent per run
-id, so even a completion whose record was lost can be retried without repeating
-the side effect.
+The runtime re-reads the outside world at both ends of the run. A scan trigger's key
+is the revision the scan saw. Once the item is resolved, the runtime verifies that
+the source returned the item the trigger named, that the item's own revision still
+describes its content, and, for a scan, that the item still derives the key it was
+keyed with. Just before the side effect, the `validated` step reads the item again
+and requires the same reference and the same revision the run started with — the
+window the supervisor exists for. Changed content ends the run `stale`; a source
+that returns another item is a contract violation and ends it `failed`. Either way
+the run records the finalization and never publishes content the trigger did not
+name. An event trigger carries no scanned revision, but its item is still checked
+against its own content and re-read before publishing.
 
 ## Consequences
 
@@ -61,6 +57,5 @@ the side effect.
   functions in `greenhouses.runtime`; each is replaced in one place when its port
   arrives.
 - The state machine is complete now, so later ports do not reshape it.
-- Re-running a trigger is idempotent: the runtime returns the recorded finalization
-  under the trigger key instead of executing and publishing a second time, and a
-  simultaneous call for the same key is turned away by the atomic claim.
+- A run is recorded under the trigger key, the run id, so a finalization can be
+  looked up by the unit of work it belongs to.

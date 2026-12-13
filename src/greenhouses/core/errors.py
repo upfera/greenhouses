@@ -5,9 +5,9 @@ mapped to a named outcome. Every other error, including one that is not a domain
 error at all, ends the run ``failed``; only its type name is ever recorded, never
 its message.
 
-``ArtifactError``, ``ExecutionError``, ``ConcurrentRunError`` and ``TransitionError``
-are deliberately not ``DomainError`` subclasses: the run treats them as plain
-failures, so the mapping function needs no special case for them.
+``ArtifactError``, ``ExecutionError``, ``SourceError`` and ``TransitionError`` are
+deliberately not ``DomainError`` subclasses: the run treats them as plain failures,
+so the mapping function needs no special case for them.
 """
 
 from __future__ import annotations
@@ -41,11 +41,12 @@ class ExecutionError(ValueError):
     """The executor ended in a state the run cannot accept."""
 
 
-class ConcurrentRunError(Exception):
-    """Another in-flight run already owns this run id.
+class SourceError(Exception):
+    """The work-item source returned an item that violates its contract.
 
-    Raised by ``RunStateStore.claim``: the id is reserved by a run that has not
-    recorded a completion yet, so this caller must not execute it.
+    A source must return the item its reference names; returning a different item
+    is a source bug, not content that moved on, so the run ends ``failed`` rather
+    than ``stale``.
     """
 
 

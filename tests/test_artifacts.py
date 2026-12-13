@@ -70,6 +70,21 @@ def test_parse_artifact_names_the_size_limit() -> None:
     assert str(MAX_ARTIFACT_BYTES) in str(info.value)
 
 
+def test_parse_artifact_wraps_a_lone_surrogate_as_an_artifact_error() -> None:
+    # A lone surrogate cannot be UTF-8 encoded, so the parser must not leak the
+    # UnicodeEncodeError the size check would otherwise raise.
+    text = '{"version":"1","summary":"\ud800","content":{}}'
+    with pytest.raises(ArtifactError):
+        parse_artifact(text)
+
+
+def test_parse_artifact_wraps_deep_nesting_as_an_artifact_error() -> None:
+    # 500k opening brackets fit under the byte limit but exhaust the decoder's
+    # recursion, which must surface as the parser's own error.
+    with pytest.raises(ArtifactError):
+        parse_artifact("[" * 500_000)
+
+
 def test_revision_is_the_sha256_of_canonical_json() -> None:
     assert revision_of({"a": "1"}) == _REVISION_OF_A_ONE
     assert revision_of({"a": "1", "b": "2"}) == revision_of({"b": "2", "a": "1"})

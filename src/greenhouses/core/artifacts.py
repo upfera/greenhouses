@@ -4,7 +4,9 @@ Version ``"1"`` is a JSON object with exactly ``version``, ``summary`` and
 ``content``: a string, a string, and an object mapping strings to strings. The text
 is rejected above ``MAX_ARTIFACT_BYTES`` (the limit is named in the error), on a
 duplicate key, on the constants ``NaN`` and ``Infinity``, on an unknown version or
-key, on a missing key and on a wrong type. Nothing is truncated.
+key, on a missing key and on a wrong type. Text that cannot be encoded to UTF-8 and
+text nested deeply enough to exhaust the decoder's recursion are rejected as well,
+so every rejection is an ``ArtifactError``. Nothing is truncated.
 """
 
 from __future__ import annotations
@@ -32,12 +34,18 @@ class ResultArtifact:
 
 def parse_artifact(text: str) -> ResultArtifact:
     """Parse ``text`` as a version ``"1"`` artifact, or raise ``ArtifactError``."""
-    if len(text.encode("utf-8")) > MAX_ARTIFACT_BYTES:
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeEncodeError as error:
+        raise ArtifactError("artifact text is not UTF-8 encodable") from error
+    if size > MAX_ARTIFACT_BYTES:
         raise ArtifactError(f"artifact text is above the {MAX_ARTIFACT_BYTES}-byte limit")
     try:
         document = json.loads(text, object_pairs_hook=_object, parse_constant=_constant)
     except json.JSONDecodeError as error:
         raise ArtifactError(f"artifact text is not JSON: {error.msg}") from error
+    except RecursionError as error:
+        raise ArtifactError("artifact text is too deeply nested") from error
     return _artifact(document)
 
 
