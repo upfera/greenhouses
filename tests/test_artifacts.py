@@ -70,6 +70,33 @@ def test_parse_artifact_names_the_size_limit() -> None:
     assert str(MAX_ARTIFACT_BYTES) in str(info.value)
 
 
+def test_parse_artifact_rejects_oversized_text_before_encoding() -> None:
+    # Regression: the executor supplies the text, so an oversized body must be
+    # rejected from its character count without encoding a full-size copy first.
+    encoded = False
+
+    class _Oversized(str):
+        def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+            nonlocal encoded
+            encoded = True
+            return super().encode(encoding, errors)
+
+    with pytest.raises(ArtifactError) as info:
+        parse_artifact(_Oversized("x" * (MAX_ARTIFACT_BYTES + 1)))
+    assert str(MAX_ARTIFACT_BYTES) in str(info.value)
+    assert not encoded
+
+
+def test_parse_artifact_still_bounds_the_utf8_bytes_of_smaller_text() -> None:
+    # A multibyte string can fit the character-count check yet exceed the byte
+    # limit, so the bounded remainder still needs the UTF-8 byte measurement.
+    text = "\u00e9" * (MAX_ARTIFACT_BYTES // 2 + 1)
+    assert len(text) <= MAX_ARTIFACT_BYTES
+    with pytest.raises(ArtifactError) as info:
+        parse_artifact(text)
+    assert str(MAX_ARTIFACT_BYTES) in str(info.value)
+
+
 def test_parse_artifact_wraps_a_lone_surrogate_as_an_artifact_error() -> None:
     # A lone surrogate cannot be UTF-8 encoded, so the parser must not leak the
     # UnicodeEncodeError the size check would otherwise raise.

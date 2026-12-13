@@ -34,6 +34,10 @@ class ResultArtifact:
 
 def parse_artifact(text: str) -> ResultArtifact:
     """Parse ``text`` as a version ``"1"`` artifact, or raise ``ArtifactError``."""
+    if len(text) > MAX_ARTIFACT_BYTES:
+        # Each character is at least one UTF-8 byte, so this rejects an oversized
+        # string before encoding can allocate a copy proportional to its full size.
+        raise ArtifactError(f"artifact text is above the {MAX_ARTIFACT_BYTES}-byte limit")
     try:
         size = len(text.encode("utf-8"))
     except UnicodeEncodeError as error:
