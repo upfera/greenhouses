@@ -13,11 +13,34 @@ decisions can be trusted even though the work runs somewhere untrusted.
 
 ## Status
 
-Only the package skeleton and its quality gates exist: the `greenhouses`
-distribution and its `greenhouses.core` subpackage, the tests that enforce the
-core boundary and the architecture, and the test, lint, CI and pull-request
-gates. There is no domain type, port, adapter, role, configuration or runtime
-behaviour yet.
+The first vertical slice exists: the domain types, the run lifecycle as a closed
+state machine, the ports the lifecycle consumes and their in-memory
+implementations, the `echo` role, and an offline `greenhouses run` command that
+walks one built-in sample work item. The `greenhouses.core` subpackage holds the
+decisions and `greenhouses.fakes` implements every port in memory. There is no
+real adapter or vendor call, no durable state, no lease or credential, no role
+other than `echo`, and no configuration, scheduling, webhook or packaging yet.
+
+The lifecycle, its transition table and the port boundaries are recorded in
+[`docs/adr/`](docs/adr/).
+
+## Running the lifecycle offline
+
+`greenhouses run` walks the fixed sample work item through all eleven states with
+the in-memory ports and prints a JSON summary of the run:
+
+```sh
+python -m greenhouses run
+```
+
+```json
+{"outcome":"published","run_id":"90b8c478c77fbdcc1041035846e0284e767361413d5c00418d5a452f6f90b21b","states":["received","resolved","configured","prepared","leased","granted","executing","artifact-persisted","validated","published","finalized"]}
+```
+
+The run id is the sample trigger's idempotency key, so the summary is
+deterministic. The command exits `0` only when the outcome is `published` and
+exits `2` for any argument other than `run`. A real wait belongs to a future
+executor adapter: the polling loop never sleeps.
 
 ## Setup
 

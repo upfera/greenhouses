@@ -1,0 +1,100 @@
+"""The result-artifact parser, the content revision and the trigger keys."""
+
+from __future__ import annotations
+
+from typing import Final
+
+import pytest
+
+from greenhouses.core import (
+    MAX_ARTIFACT_BYTES,
+    ArtifactError,
+    ResultArtifact,
+    TriggerSource,
+    WorkItem,
+    WorkItemRef,
+    event_trigger,
+    parse_artifact,
+    revision_of,
+    scan_trigger,
+)
+
+_VALID: Final = '{"version":"1","summary":"s","content":{"a":"b"}}'
+
+
+def test_parse_artifact_accepts_version_one() -> None:
+    assert parse_artifact(_VALID) == ResultArtifact(version="1", summary="s", content={"a": "b"})
+
+
+def test_parse_artifact_accepts_empty_content() -> None:
+    artifact = parse_artifact('{"version":"1","summary":"s","content":{}}')
+    assert artifact.content == {}
+
+
+def test_parse_artifact_does_not_truncate() -> None:
+    summary = "a" * 100_000
+    text = '{"version":"1","summary":"' + summary + '","content":{}}'
+    assert parse_artifact(text).summary == summary
+
+
+_DEFECTS: Final = {
+    "not an object": "[]",
+    "unknown version": '{"version":"2","summary":"s","content":{}}',
+    "unknown key": '{"version":"1","summary":"s","content":{},"extra":1}',
+    "missing key": '{"version":"1","summary":"s"}',
+    "duplicate top-level key": '{"version":"1","version":"1","summary":"s","content":{}}',
+    "duplicate content key": '{"version":"1","summary":"s","content":{"a":"b","a":"c"}}',
+    "nan": '{"version":"1","summary":"s","content":{"a":NaN}}',
+    "infinity": '{"version":"1","summary":"s","content":{"a":Infinity}}',
+    "negative infinity": '{"version":"1","summary":"s","content":{"a":-Infinity}}',
+    "summary is not a string": '{"version":"1","summary":1,"content":{}}',
+    "content is not an object": '{"version":"1","summary":"s","content":[]}',
+    "content value is not a string": '{"version":"1","summary":"s","content":{"a":1}}',
+    "not JSON": "{",
+}
+
+
+@pytest.mark.parametrize("text", list(_DEFECTS.values()), ids=list(_DEFECTS))
+def test_parse_artifact_rejects_each_defect(text: str) -> None:
+    with pytest.raises(ArtifactError):
+        parse_artifact(text)
+
+
+def test_parse_artifact_names_the_size_limit() -> None:
+    with pytest.raises(ArtifactError) as info:
+        parse_artifact("x" * (MAX_ARTIFACT_BYTES + 1))
+    assert str(MAX_ARTIFACT_BYTES) in str(info.value)
+
+
+def test_revision_is_the_sha256_of_canonical_json() -> None:
+    assert revision_of({"a": "1"}) == revision_of({"a": "1"})
+    assert revision_of({"a": "1", "b": "2"}) == revision_of({"b": "2", "a": "1"})
+    assert revision_of({"a": "1"}) != revision_of({"a": "2"})
+
+
+def test_unchanged_item_keeps_the_trigger_key_and_a_changed_one_does_not() -> None:
+    reference = WorkItemRef("work")
+    first = WorkItem(reference=reference, revision=revision_of({"a": "1"}), content={"a": "1"})
+    again = WorkItem(reference=reference, revision=revision_of({"a": "1"}), content={"a": "1"})
+    changed = WorkItem(reference=reference, revision=revision_of({"a": "2"}), content={"a": "2"})
+    assert scan_trigger(first).key == scan_trigger(again).key
+    assert scan_trigger(first).key != scan_trigger(changed).key
+
+
+def test_scan_trigger_shape() -> None:
+    reference = WorkItemRef("work")
+    item = WorkItem(reference=reference, revision=revision_of({"a": "1"}), content={"a": "1"})
+    trigger = scan_trigger(item)
+    assert trigger.source is TriggerSource.SCAN
+    assert trigger.sequence == 0
+    assert trigger.reference == reference
+
+
+def test_event_trigger_is_deterministic_per_sequence() -> None:
+    reference = WorkItemRef("work")
+    trigger = event_trigger(reference, 3)
+    assert trigger.source is TriggerSource.EVENT
+    assert trigger.sequence == 3
+    assert trigger.reference == reference
+    assert event_trigger(reference, 3).key == trigger.key
+    assert event_trigger(reference, 4).key != trigger.key
