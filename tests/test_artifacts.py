@@ -21,6 +21,10 @@ from greenhouses.core import (
 
 _VALID: Final = '{"version":"1","summary":"s","content":{"a":"b"}}'
 
+# The canonical JSON of {"a": "1"} is exactly {"a":"1"}; its SHA-256 is fixed here
+# so the test pins the digest rather than comparing an expression to itself.
+_REVISION_OF_A_ONE: Final = "9afeb0f2b203f254312ec8ded441d0318b7c34c57f8695ede42d2215a30c0960"
+
 
 def test_parse_artifact_accepts_version_one() -> None:
     assert parse_artifact(_VALID) == ResultArtifact(version="1", summary="s", content={"a": "b"})
@@ -67,7 +71,7 @@ def test_parse_artifact_names_the_size_limit() -> None:
 
 
 def test_revision_is_the_sha256_of_canonical_json() -> None:
-    assert revision_of({"a": "1"}) == revision_of({"a": "1"})
+    assert revision_of({"a": "1"}) == _REVISION_OF_A_ONE
     assert revision_of({"a": "1", "b": "2"}) == revision_of({"b": "2", "a": "1"})
     assert revision_of({"a": "1"}) != revision_of({"a": "2"})
 

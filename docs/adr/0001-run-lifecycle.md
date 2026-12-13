@@ -41,6 +41,10 @@ trigger's; a difference means the item moved on, so the run ends `stale` with a
 record instead of executing the newer content under the old key. An event trigger
 carries no revision to check, so only a scan is validated this way.
 
+The trigger key is also the run id. Before doing any work the runtime consults the
+run-state store under that key, and a key that already has a record returns that
+record unchanged, so the same unit of work is never executed or published twice.
+
 ## Consequences
 
 - Walking the table in a test proves completeness: every allowed move succeeds,
@@ -51,3 +55,5 @@ carries no revision to check, so only a scan is validated this way.
   functions in `greenhouses.runtime`; each is replaced in one place when its port
   arrives.
 - The state machine is complete now, so later ports do not reshape it.
+- Re-running a trigger is idempotent: the runtime returns the recorded finalization
+  under the trigger key instead of executing and publishing a second time.

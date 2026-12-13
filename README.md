@@ -38,9 +38,11 @@ python -m greenhouses run
 ```
 
 The run id is the sample trigger's idempotency key, so the summary is
-deterministic. The command exits `0` only when the outcome is `published` and
-exits `2` for any argument other than `run`. A real wait belongs to a future
-executor adapter: the polling loop never sleeps.
+deterministic. The runtime consults the run-state store under that key before doing
+any work, so running the same trigger again returns its recorded finalization rather
+than publishing a second time. The command exits `0` only when the outcome is
+`published` and exits `2` for any argument other than `run`. A real wait belongs to
+a future executor adapter: the polling loop never sleeps.
 
 ## Setup
 

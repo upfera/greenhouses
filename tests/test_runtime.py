@@ -160,6 +160,18 @@ class _SuccessOnFirstPollExecutor:
         self.stops += 1
 
 
+class _CountingExecutor(InMemoryExecutor):
+    """Counts how many executions were started."""
+
+    def __init__(self, result_text: str) -> None:
+        super().__init__(result_text)
+        self.starts = 0
+
+    def start(self, request: Mapping[str, str]) -> str:
+        self.starts += 1
+        return super().start(request)
+
+
 class _RaisingArtifactStore:
     def __init__(self, error: BaseException) -> None:
         self._error = error
@@ -271,6 +283,36 @@ def test_unchanged_scan_still_publishes() -> None:
     assert finalization.outcome is Outcome.PUBLISHED
     assert finalization.states == tuple(RunState)
     assert len(publisher.published) == 1
+
+
+def test_a_repeated_trigger_is_returned_without_executing_again() -> None:
+    executor = _CountingExecutor(sample_artifact_text())
+    publisher = InMemoryPublisher()
+    runs = InMemoryRunStateStore()
+    ports = replace(_wired_ports(), executor=executor, publisher=publisher, runs=runs)
+    trigger = _trigger()
+    first = run(trigger, ports)
+    second = run(trigger, ports)
+    third = run(trigger, ports)
+    assert first.outcome is Outcome.PUBLISHED
+    assert second == first
+    assert third == first
+    assert executor.starts == 1
+    assert len(publisher.published) == 1
+
+
+def test_run_state_store_read_failure_ends_finalized_without_publishing() -> None:
+    publisher = InMemoryPublisher()
+    ports = replace(
+        _wired_ports(),
+        runs=_RaisingRunStateStore(RuntimeError("store down")),
+        publisher=publisher,
+    )
+    finalization = run(_trigger(), ports)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "RuntimeError"
+    assert finalization.states == (RunState.FINALIZED,)
+    assert publisher.published == []
 
 
 def test_event_trigger_has_no_scan_revision_to_verify() -> None:

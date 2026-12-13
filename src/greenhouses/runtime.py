@@ -7,6 +7,10 @@ outcome, records the run and returns the finalization. A failure of the
 ``resolved`` step itself (the work-item source read) leaves no record by design.
 A scan whose re-read item no longer matches the revision the scan keyed on ends
 ``stale`` with a record, so stale content is never published under an old key.
+
+The trigger key is the run id. Before any step the runtime consults the run-state
+store, and a key that already has a record returns that record as-is, so calling
+``run`` again never executes or publishes the same unit of work twice.
 """
 
 from __future__ import annotations
@@ -124,6 +128,16 @@ def _record(runs: RunStateStore, run_id: str, finalization: Finalization) -> Non
         runs.put(run_id, finalization)
 
 
+def _finalize(
+    ports: Ports, run_id: str, states: list[RunState], outcome: Outcome, detail: str | None
+) -> Finalization:
+    """Advance to ``finalized``, record the run and return it."""
+    _advance(states, RunState.FINALIZED)
+    finalization = Finalization(outcome, tuple(states), detail)
+    _record(ports.runs, run_id, finalization)
+    return finalization
+
+
 def _walk(
     trigger: Trigger, item: WorkItem, ports: Ports, budget: float, states: list[RunState]
 ) -> Outcome:
@@ -148,8 +162,18 @@ def _walk(
 
 
 def run(trigger: Trigger, ports: Ports, budget: float = EXECUTION_BUDGET) -> Finalization:
-    """Walk ``trigger`` through every state and say how the run ended."""
+    """Walk ``trigger`` through every state and say how the run ended.
+
+    The trigger key is the run id. A key that already has a record returns that
+    record as-is, so a repeated trigger never executes or publishes again.
+    """
     states: list[RunState] = []
+    try:
+        completed = ports.runs.get(trigger.key)
+    except Exception as error:  # noqa: BLE001 - a store failure ends the run, never escapes
+        return _finalize(ports, trigger.key, states, outcome_for(error), type(error).__name__)
+    if completed is not None:
+        return completed
     try:
         item = resolve(ports, trigger)
     except Exception as error:  # noqa: BLE001 - a source failure leaves no record
@@ -163,7 +187,4 @@ def run(trigger: Trigger, ports: Ports, budget: float = EXECUTION_BUDGET) -> Fin
     except Exception as error:  # noqa: BLE001 - every escaping error maps to an outcome
         outcome = outcome_for(error)
         detail = type(error).__name__
-    _advance(states, RunState.FINALIZED)
-    finalization = Finalization(outcome, tuple(states), detail)
-    _record(ports.runs, trigger.key, finalization)
-    return finalization
+    return _finalize(ports, trigger.key, states, outcome, detail)
