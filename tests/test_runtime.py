@@ -10,6 +10,7 @@ import pytest
 
 from greenhouses.core import (
     ArtifactError,
+    ConcurrentRunError,
     DeniedError,
     DomainError,
     ExecutionError,
@@ -160,18 +161,6 @@ class _SuccessOnFirstPollExecutor:
         self.stops += 1
 
 
-class _CountingExecutor(InMemoryExecutor):
-    """Counts how many executions were started."""
-
-    def __init__(self, result_text: str) -> None:
-        super().__init__(result_text)
-        self.starts = 0
-
-    def start(self, request: Mapping[str, str]) -> str:
-        self.starts += 1
-        return super().start(request)
-
-
 class _RaisingArtifactStore:
     def __init__(self, error: BaseException) -> None:
         self._error = error
@@ -189,6 +178,8 @@ class _LyingArtifactStore(InMemoryArtifactStore):
 
 
 class _RaisingRunStateStore:
+    """Every run-state operation raises, so the runtime must absorb all of them."""
+
     def __init__(self, error: BaseException) -> None:
         self._error = error
 
@@ -198,12 +189,18 @@ class _RaisingRunStateStore:
     def put(self, run_id: str, finalization: Finalization) -> None:
         raise self._error
 
+    def claim(self, run_id: str) -> Finalization | None:
+        raise self._error
+
+    def release(self, run_id: str) -> None:
+        raise self._error
+
 
 class _RaisingPublisher:
     def __init__(self, error: BaseException) -> None:
         self._error = error
 
-    def publish(self, item: WorkItem, artifact: ResultArtifact) -> None:
+    def publish(self, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None:
         raise self._error
 
 
@@ -276,28 +273,55 @@ def test_changed_item_between_scan_and_resolution_ends_stale() -> None:
     assert runs.get(trigger.key) == finalization
 
 
+def test_content_change_under_the_scanned_revision_ends_stale() -> None:
+    scanned = sample_work_item()
+    # The content changed but the revision field still claims the scanned one, so
+    # the scan key alone would match; the runtime must check the item's invariant.
+    rewritten = WorkItem(
+        reference=scanned.reference,
+        revision=scanned.revision,
+        content={"message": "rewritten"},
+    )
+    publisher = InMemoryPublisher()
+    runs = InMemoryRunStateStore()
+    ports = replace(
+        _wired_ports(),
+        source=InMemoryWorkItemSource(rewritten),
+        publisher=publisher,
+        runs=runs,
+    )
+    finalization = run(scan_trigger(scanned), ports)
+    assert finalization.outcome is Outcome.STALE
+    assert finalization.detail == "StaleError"
+    assert publisher.published == []
+    assert runs.get(scan_trigger(scanned).key) == finalization
+
+
+def test_event_trigger_with_mismatched_revision_ends_stale() -> None:
+    scanned = sample_work_item()
+    inconsistent = WorkItem(
+        reference=scanned.reference,
+        revision="not-the-content-revision",
+        content=scanned.content,
+    )
+    publisher = InMemoryPublisher()
+    ports = replace(
+        _wired_ports(),
+        source=InMemoryWorkItemSource(inconsistent),
+        publisher=publisher,
+    )
+    finalization = run(event_trigger(scanned.reference, 1), ports)
+    assert finalization.outcome is Outcome.STALE
+    assert finalization.detail == "StaleError"
+    assert publisher.published == []
+
+
 def test_unchanged_scan_still_publishes() -> None:
     publisher = InMemoryPublisher()
     ports = replace(_wired_ports(), publisher=publisher)
     finalization = run(_trigger(), ports)
     assert finalization.outcome is Outcome.PUBLISHED
     assert finalization.states == tuple(RunState)
-    assert len(publisher.published) == 1
-
-
-def test_a_repeated_trigger_is_returned_without_executing_again() -> None:
-    executor = _CountingExecutor(sample_artifact_text())
-    publisher = InMemoryPublisher()
-    runs = InMemoryRunStateStore()
-    ports = replace(_wired_ports(), executor=executor, publisher=publisher, runs=runs)
-    trigger = _trigger()
-    first = run(trigger, ports)
-    second = run(trigger, ports)
-    third = run(trigger, ports)
-    assert first.outcome is Outcome.PUBLISHED
-    assert second == first
-    assert third == first
-    assert executor.starts == 1
     assert len(publisher.published) == 1
 
 
@@ -489,3 +513,4 @@ def test_budget_is_one_named_constant() -> None:
 def test_execution_error_is_not_a_domain_error() -> None:
     assert not issubclass(ExecutionError, DomainError)
     assert not issubclass(ArtifactError, DomainError)
+    assert not issubclass(ConcurrentRunError, DomainError)

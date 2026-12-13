@@ -19,7 +19,12 @@ class WorkItemRef:
 
 @dataclass(frozen=True)
 class WorkItem:
-    """A work item: its reference, the revision of its content and the content."""
+    """A work item: its reference, the revision of its content and the content.
+
+    ``revision`` must describe ``content``; the runtime checks that invariant when
+    it resolves the item and ends the run ``stale`` when a source returns changed
+    content under an unchanged revision.
+    """
 
     reference: WorkItemRef
     revision: str

@@ -5,9 +5,9 @@ mapped to a named outcome. Every other error, including one that is not a domain
 error at all, ends the run ``failed``; only its type name is ever recorded, never
 its message.
 
-``ArtifactError``, ``ExecutionError`` and ``TransitionError`` are deliberately not
-``DomainError`` subclasses: the run treats them as plain failures, so the mapping
-function needs no special case for them.
+``ArtifactError``, ``ExecutionError``, ``ConcurrentRunError`` and ``TransitionError``
+are deliberately not ``DomainError`` subclasses: the run treats them as plain
+failures, so the mapping function needs no special case for them.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ class DomainError(Exception):
 
 
 class StaleError(DomainError):
-    """The re-read work item's revision differs from the one the run started with."""
+    """The re-read work item no longer matches the revision it claims or the scan saw."""
 
 
 class SupersededError(DomainError):
@@ -39,6 +39,14 @@ class ArtifactError(ValueError):
 
 class ExecutionError(ValueError):
     """The executor ended in a state the run cannot accept."""
+
+
+class ConcurrentRunError(Exception):
+    """Another in-flight run already owns this run id.
+
+    Raised by ``RunStateStore.claim``: the id is reserved by a run that has not
+    recorded a completion yet, so this caller must not execute it.
+    """
 
 
 class TransitionError(ValueError):

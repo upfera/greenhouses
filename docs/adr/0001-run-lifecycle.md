@@ -36,14 +36,20 @@ the `resolved` step itself — the work-item source read — leaves no record at
 because a run that never resolved a work item is not a unit of work worth keeping.
 
 A scan trigger's key is the revision the scan saw. Once the work item is resolved,
-the runtime recomputes that key from the re-read item and compares it to the
-trigger's; a difference means the item moved on, so the run ends `stale` with a
-record instead of executing the newer content under the old key. An event trigger
-carries no revision to check, so only a scan is validated this way.
+the runtime verifies that the item's own revision still describes its content and,
+for a scan, recomputes the key from the re-read item and compares it to the
+trigger's. Either check failing means the item moved on, so the run ends `stale`
+with a record instead of executing newer content under the old key. An event
+trigger carries no scanned revision, but its resolved item is still checked
+against its own content.
 
-The trigger key is also the run id. Before doing any work the runtime consults the
-run-state store under that key, and a key that already has a record returns that
-record unchanged, so the same unit of work is never executed or published twice.
+The trigger key is also the run id. Before doing any work the runtime atomically
+claims that key in the run-state store. A key that already has a record returns
+that record unchanged; a simultaneous call for the same key is turned away instead
+of executing; and the claim is released once the run is over. The same unit of work
+is therefore never executed or published twice. Publishing is idempotent per run
+id, so even a completion whose record was lost can be retried without repeating
+the side effect.
 
 ## Consequences
 
@@ -56,4 +62,5 @@ record unchanged, so the same unit of work is never executed or published twice.
   arrives.
 - The state machine is complete now, so later ports do not reshape it.
 - Re-running a trigger is idempotent: the runtime returns the recorded finalization
-  under the trigger key instead of executing and publishing a second time.
+  under the trigger key instead of executing and publishing a second time, and a
+  simultaneous call for the same key is turned away by the atomic claim.

@@ -18,10 +18,10 @@ knowing any vendor, or the vendor leaks into the decisions.
 nothing more:
 
 - the work-item source (`read`);
-- the publisher (`publish`);
+- the publisher (`publish`, idempotent per run id);
 - the executor (`start` returning an opaque handle, `poll`, `result`, `stop`);
 - the artifact store (`put`, `get`);
-- the run-state store (`get`, `put`);
+- the run-state store (`get`, `put`, `claim`, `release`);
 - the clock (`now`);
 - the role contract (`build_request`, `validate`).
 
@@ -38,6 +38,12 @@ sleeps; the real wait belongs to a future executor adapter. When the budget is s
 the runtime calls `stop` and the run ends `failed`. The deadline is checked before a
 terminal status is accepted, so a success reported at or after the deadline is not
 taken: the budget bounds the work whatever the final status says.
+
+The run-state store is the atomic idempotency boundary. Its `claim` reserves a run
+id and returns an existing record in one step, so two simultaneous calls for the
+same trigger cannot both execute; `release` frees the claim when the run is over.
+The publisher is idempotent per run id, so a run whose completion record was lost
+can be retried without repeating the side effect.
 
 ## Consequences
 

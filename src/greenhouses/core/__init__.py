@@ -28,6 +28,7 @@ from __future__ import annotations
 from .artifacts import ARTIFACT_VERSION, MAX_ARTIFACT_BYTES, ResultArtifact, parse_artifact
 from .errors import (
     ArtifactError,
+    ConcurrentRunError,
     DeniedError,
     DomainError,
     ExecutionError,
@@ -60,6 +61,7 @@ __all__ = [
     "ArtifactError",
     "ArtifactStore",
     "Clock",
+    "ConcurrentRunError",
     "DeniedError",
     "DomainError",
     "ExecutionError",

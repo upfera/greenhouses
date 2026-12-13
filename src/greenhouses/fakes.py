@@ -2,16 +2,21 @@
 
 Everything here is deterministic and touches no network, no file and no vendor. The
 sample work item and the echo artifact are fixed, so an offline run is reproducible.
+The run-state store claims a run id atomically and the publisher is idempotent per
+run id, so the in-memory run keeps the same concurrency and retry guarantees a
+durable store would have to provide.
 """
 
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Mapping
 from typing import Final
 
 from greenhouses.core import (
     ARTIFACT_VERSION,
+    ConcurrentRunError,
     DeniedError,
     ExecutorStatus,
     Finalization,
@@ -72,12 +77,16 @@ class InMemoryWorkItemSource:
 
 
 class InMemoryPublisher:
-    """Remembers every published artifact instead of performing the side effect."""
+    """Remembers the first publication per run id, so a repeat is a no-op."""
 
     def __init__(self) -> None:
         self.published: list[tuple[WorkItem, ResultArtifact]] = []
+        self._run_ids: set[str] = set()
 
-    def publish(self, item: WorkItem, artifact: ResultArtifact) -> None:
+    def publish(self, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None:
+        if run_id in self._run_ids:
+            return
+        self._run_ids.add(run_id)
         self.published.append((item, artifact))
 
 
@@ -116,16 +125,34 @@ class InMemoryArtifactStore:
 
 
 class InMemoryRunStateStore:
-    """Keeps finalizations in a dictionary."""
+    """Keeps finalizations in a dictionary and claims run ids atomically."""
 
     def __init__(self) -> None:
         self._records: dict[str, Finalization] = {}
+        self._claimed: set[str] = set()
+        self._lock = threading.Lock()
 
     def get(self, run_id: str) -> Finalization | None:
-        return self._records.get(run_id)
+        with self._lock:
+            return self._records.get(run_id)
 
     def put(self, run_id: str, finalization: Finalization) -> None:
-        self._records[run_id] = finalization
+        with self._lock:
+            self._records[run_id] = finalization
+
+    def claim(self, run_id: str) -> Finalization | None:
+        with self._lock:
+            completed = self._records.get(run_id)
+            if completed is not None:
+                return completed
+            if run_id in self._claimed:
+                raise ConcurrentRunError(f"{run_id!r} is already being run")
+            self._claimed.add(run_id)
+            return None
+
+    def release(self, run_id: str) -> None:
+        with self._lock:
+            self._claimed.discard(run_id)
 
 
 class EchoRole:
