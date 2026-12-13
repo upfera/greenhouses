@@ -82,23 +82,27 @@ class InMemoryPublisher:
 
 
 class InMemoryExecutor:
-    """Reports success with a fixed result text on its first poll."""
+    """Reports success with a fixed result text on its first poll.
+
+    The executor API is honoured, but the fake ignores the request it is given
+    and the opaque handle the runtime hands back.
+    """
 
     def __init__(self, result_text: str) -> None:
         self._result = result_text
         self._handles = 0
 
-    def start(self, request: Mapping[str, str]) -> str:
+    def start(self, _: Mapping[str, str]) -> str:
         self._handles += 1
         return str(self._handles)
 
-    def poll(self, handle: str) -> ExecutorStatus:
+    def poll(self, _: str) -> ExecutorStatus:
         return ExecutorStatus.SUCCEEDED
 
-    def result(self, handle: str) -> str:
+    def result(self, _: str) -> str:
         return self._result
 
-    def stop(self, handle: str) -> None:
+    def stop(self, _: str) -> None:
         return None
 
 

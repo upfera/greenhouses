@@ -69,10 +69,10 @@ def _artifact(document: Any) -> ResultArtifact:
         raise ArtifactError("artifact text is not a JSON object")
     unknown = set(document) - _KEYS
     if unknown:
-        raise ArtifactError(f"artifact has an unknown key {sorted(unknown)[0]!r}")
+        raise ArtifactError(f"artifact has an unknown key {min(unknown)!r}")
     missing = _KEYS - set(document)
     if missing:
-        raise ArtifactError(f"artifact misses the key {sorted(missing)[0]!r}")
+        raise ArtifactError(f"artifact misses the key {min(missing)!r}")
     version = document["version"]
     if version != ARTIFACT_VERSION:
         raise ArtifactError(f"artifact version {version!r} is not {ARTIFACT_VERSION!r}")
