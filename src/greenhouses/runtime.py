@@ -1,13 +1,25 @@
 """The run lifecycle: walk one trigger through every state, offline and exactly.
 
 Eleven states, the closed transition table in ``greenhouses.core`` and one named
-function per step. ``leased`` and ``granted`` are explicit no-ops until their ports
-arrive. The runtime never lets an error escape: it maps the error to a terminal
-outcome, records the run and returns the finalization. A failure of the
-``resolved`` step itself (the work-item source read) leaves no record by design. A
-run-state store that rejects the finalization is surfaced the same way: the store
-error maps to a terminal outcome, so the caller never receives ``published`` for a
-run whose record was not stored.
+function per step. ``lease`` is an explicit no-op until its port arrives; the
+``granted`` step resolves exactly the grants the run declared and ends the run
+``denied``, before the executor is started, when a grant is undeclared, cannot be
+resolved or needs a capability the executor does not declare.
+
+The credential boundary is enforced here. A run's configuration declares its
+grants and its required capabilities and may carry a supervisor credential; an
+identity named there, or by the result artifact, ends the run ``denied``. The
+executor receives one ``ExecutionRequest`` and nothing else: no publisher, no
+secret store and no supervisor credential is reachable from it. A redactor built
+from the values handed out is applied to every log line the run emits, so no
+resolved value reaches a line; it sees only those values.
+
+The runtime never lets an error escape: it maps the error to a terminal outcome,
+records the run and returns the finalization. A failure of the ``resolved`` step
+itself (the work-item source read) leaves no record by design. A run-state store
+that rejects the finalization is surfaced the same way: the store error maps to a
+terminal outcome, so the caller never receives ``published`` for a run whose
+record was not stored.
 
 The trigger key is the run's idempotency key. Before any work, the runtime reads
 the run-state store for that key: a key that already published returns its stored
@@ -36,17 +48,23 @@ content, including content returned under a stale revision field, ends it
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from typing import Final
 
 from greenhouses.core import (
+    IDENTITY_KEY,
     ArtifactError,
+    DeniedError,
     ExecutionError,
+    ExecutionGrant,
+    ExecutionRequest,
     ExecutorStatus,
     Finalization,
     Outcome,
     Ports,
+    Redactor,
     ResultArtifact,
+    RunConfig,
     RunState,
     SourceError,
     StaleError,
@@ -63,6 +81,29 @@ from greenhouses.core import (
 # The execution budget, in seconds, measured from the ``prepared`` instant. The
 # polling loop never sleeps; a future executor adapter owns the real wait.
 EXECUTION_BUDGET: Final = 600.0
+
+
+@dataclass
+class _Run:
+    """The mutable state one run's steps share, so a step records and logs without a bundle."""
+
+    trigger: Trigger
+    ports: Ports
+    config: RunConfig
+    budget: float
+    states: list[RunState] = field(default_factory=list)
+    grants: tuple[str, ...] = ()
+    redactor: Redactor = field(default_factory=Redactor)
+
+    def emit(self, line: str) -> None:
+        """Emit one log line with the run's redactor applied."""
+        self.ports.log.emit(self.redactor.redact(line))
+
+    def advance_to(self, target: RunState) -> None:
+        """Move through the transition table and record the state."""
+        if self.states:
+            advance(self.states[-1], target)
+        self.states.append(target)
 
 
 def resolve(ports: Ports, trigger: Trigger) -> WorkItem:
@@ -96,8 +137,8 @@ def verify_revision(trigger: Trigger, item: WorkItem) -> None:
         raise StaleError("the work item changed since it was scanned")
 
 
-def configure(ports: Ports, item: WorkItem) -> Mapping[str, str]:
-    """The ``configured`` step: build the execution request."""
+def configure(ports: Ports, item: WorkItem) -> ExecutionRequest:
+    """The ``configured`` step: build the base execution request, before its grants."""
     return ports.role.build_request(item)
 
 
@@ -122,12 +163,40 @@ def lease() -> None:
     return None
 
 
-def grant() -> None:
-    """The ``granted`` step: a no-op until the grant port arrives."""
-    return None
+def _check_configuration(ports: Ports, config: RunConfig) -> None:
+    """Deny a run whose configuration names an identity or needs a missing capability."""
+    if config.identity is not None:
+        raise DeniedError("the run configuration names a publishing identity")
+    missing = config.capabilities - ports.executor.capabilities()
+    if missing:
+        raise DeniedError(f"the executor does not declare the capability {min(missing)!r}")
 
 
-def execute(ports: Ports, request: Mapping[str, str], deadline: float) -> str:
+def _resolve_grants(ports: Ports, config: RunConfig, run_id: str) -> dict[str, ExecutionGrant]:
+    """Resolve exactly the declared grants; an undeclared or missing one denies the run."""
+    undeclared = ports.role.requested_grants() - config.grants
+    if undeclared:
+        raise DeniedError(f"the run requested the undeclared grant {min(undeclared)!r}")
+    grants: dict[str, ExecutionGrant] = {}
+    for name in sorted(config.grants):
+        try:
+            value = ports.secrets.resolve(name, run_id)
+        except Exception as error:
+            raise DeniedError(f"the grant {name!r} cannot be resolved") from error
+        grants[name] = ExecutionGrant(name=name, run_id=run_id, value=value)
+    return grants
+
+
+def grant(run: _Run, request: ExecutionRequest) -> ExecutionRequest:
+    """The ``granted`` step: check the declaration, resolve the grants, arm the redactor."""
+    _check_configuration(run.ports, run.config)
+    run.grants = tuple(sorted(run.config.grants))
+    resolved = _resolve_grants(run.ports, run.config, run.trigger.key)
+    run.redactor = Redactor(secret.value for secret in resolved.values())
+    return replace(request, grants=resolved)
+
+
+def execute(ports: Ports, request: ExecutionRequest, deadline: float) -> str:
     """The ``executing`` step: start the executor and poll within the budget."""
     handle = ports.executor.start(request)
     while True:
@@ -152,38 +221,42 @@ def persist(ports: Ports, run_id: str, text: str) -> ResultArtifact:
     return artifact
 
 
-def validate(ports: Ports, trigger: Trigger, item: WorkItem, artifact: ResultArtifact) -> None:
-    """The ``validated`` step: re-read the item, then let the role validate.
+def validate(run: _Run, item: WorkItem, artifact: ResultArtifact) -> None:
+    """The ``validated`` step: re-read the item, reject a named identity, then validate.
 
     The execution may have taken the whole budget, so the current item is read
     again: the same reference must still resolve, its revision must describe its
     own content, and it must be the revision the run started with, or the run ends
-    ``stale`` instead of publishing. The content-integrity check is the same one
-    ``resolved`` applies, so changed content returned under an unchanged revision
-    field cannot pass.
+    ``stale`` instead of publishing. An artifact that names a publishing identity is
+    denied instead.
     """
-    current = ports.source.read(trigger.reference)
-    verify_reference(trigger, current)
-    verify_revision(trigger, current)
+    current = run.ports.source.read(run.trigger.reference)
+    verify_reference(run.trigger, current)
+    verify_revision(run.trigger, current)
     if current.revision != item.revision:
         raise StaleError("the work item changed during the execution")
-    ports.role.validate(item, artifact)
+    if IDENTITY_KEY in artifact.content:
+        raise DeniedError("the result artifact names a publishing identity")
+    run.ports.role.validate(item, artifact)
 
 
-def publish(ports: Ports, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None:
-    """The ``published`` step: the publisher performs the side effect.
+def _publishing_identity(ports: Ports, config: RunConfig) -> str:
+    """The identity the supervisor resolved for the run's role, or the role itself."""
+    role = ports.role.role()
+    if config.supervisor is None:
+        return role
+    return config.supervisor.identity_for(role)
+
+
+def publish(run: _Run, item: WorkItem, artifact: ResultArtifact) -> None:
+    """The ``published`` step: the supervisor performs the side effect under its identity.
 
     The run id is the trigger's idempotency key, so a repeated publish for a key
-    that already published is a no-op and the side effect happens at most once.
+    that already published is a no-op and the side effect happens at most once. The
+    identity is resolved for the run's role and never chosen by the execution.
     """
-    ports.publisher.publish(run_id, item, artifact)
-
-
-def _advance(states: list[RunState], target: RunState) -> None:
-    """Move to ``target`` through the transition table and record it."""
-    if states:
-        advance(states[-1], target)
-    states.append(target)
+    identity = _publishing_identity(run.ports, run.config)
+    run.ports.publisher.publish(run.trigger.key, identity, item, artifact)
 
 
 def _record(ports: Ports, run_id: str, finalization: Finalization) -> Finalization:
@@ -198,38 +271,38 @@ def _record(ports: Ports, run_id: str, finalization: Finalization) -> Finalizati
     try:
         ports.runs.put(run_id, finalization)
     except Exception as error:  # noqa: BLE001 - a store failure must not escape
-        return Finalization(outcome_for(error), finalization.states, type(error).__name__)
+        return Finalization(
+            outcome_for(error), finalization.states, type(error).__name__, finalization.grants
+        )
     return finalization
 
 
-def _finalize(
-    ports: Ports, run_id: str, states: list[RunState], outcome: Outcome, detail: str | None
-) -> Finalization:
+def _finalize(run: _Run, outcome: Outcome, detail: str | None) -> Finalization:
     """Advance to ``finalized`` and return the finalization that was recorded."""
-    _advance(states, RunState.FINALIZED)
-    return _record(ports, run_id, Finalization(outcome, tuple(states), detail))
+    run.advance_to(RunState.FINALIZED)
+    finalization = Finalization(outcome, tuple(run.states), detail, run.grants)
+    return _record(run.ports, run.trigger.key, finalization)
 
 
-def _walk(
-    trigger: Trigger, item: WorkItem, ports: Ports, budget: float, states: list[RunState]
-) -> Outcome:
+def _walk(run: _Run, item: WorkItem) -> Outcome:
     """Walk the steps from ``configured`` to ``published``, returning the outcome."""
-    request = configure(ports, item)
-    _advance(states, RunState.CONFIGURED)
-    deadline = prepare(ports, budget)
-    _advance(states, RunState.PREPARED)
+    request = configure(run.ports, item)
+    run.advance_to(RunState.CONFIGURED)
+    deadline = prepare(run.ports, run.budget)
+    run.advance_to(RunState.PREPARED)
     lease()
-    _advance(states, RunState.LEASED)
-    grant()
-    _advance(states, RunState.GRANTED)
-    text = execute(ports, request, deadline)
-    _advance(states, RunState.EXECUTING)
-    artifact = persist(ports, trigger.key, text)
-    _advance(states, RunState.ARTIFACT_PERSISTED)
-    validate(ports, trigger, item, artifact)
-    _advance(states, RunState.VALIDATED)
-    publish(ports, trigger.key, item, artifact)
-    _advance(states, RunState.PUBLISHED)
+    run.advance_to(RunState.LEASED)
+    request = grant(run, request)
+    run.advance_to(RunState.GRANTED)
+    text = execute(run.ports, request, deadline)
+    run.advance_to(RunState.EXECUTING)
+    artifact = persist(run.ports, run.trigger.key, text)
+    run.advance_to(RunState.ARTIFACT_PERSISTED)
+    validate(run, item, artifact)
+    run.advance_to(RunState.VALIDATED)
+    publish(run, item, artifact)
+    run.advance_to(RunState.PUBLISHED)
+    run.emit(f"published {run.trigger.key}")
     return Outcome.PUBLISHED
 
 
@@ -247,34 +320,41 @@ def _stored_publish(ports: Ports, run_id: str) -> Finalization | None:
     return None
 
 
-def run(trigger: Trigger, ports: Ports, budget: float = EXECUTION_BUDGET) -> Finalization:
+def run(
+    trigger: Trigger,
+    ports: Ports,
+    config: RunConfig | None = None,
+    budget: float = EXECUTION_BUDGET,
+) -> Finalization:
     """Walk ``trigger`` through every state and say how the run ended.
 
     The trigger key is the run id the finalization is recorded under, and its
     idempotency key: a key that already published returns its stored finalization
-    without executing again.
+    without executing again. ``config`` declares the run's grants and required
+    capabilities and carries its supervisor credential.
     """
-    states: list[RunState] = []
+    run_state = _Run(trigger=trigger, ports=ports, config=config or RunConfig(), budget=budget)
     try:
         stored = _stored_publish(ports, trigger.key)
     except Exception as error:  # noqa: BLE001 - a store read failure must not escape
         # Without the idempotency read the run cannot know whether the side effect
         # already happened, so it fails closed rather than risk publishing twice.
-        return _finalize(ports, trigger.key, states, outcome_for(error), type(error).__name__)
+        return _finalize(run_state, outcome_for(error), type(error).__name__)
     if stored is not None:
         return stored
     try:
         item = resolve(ports, trigger)
     except Exception as error:  # noqa: BLE001 - a source failure leaves no record
         return Finalization(Outcome.FAILED, (), type(error).__name__)
-    _advance(states, RunState.RECEIVED)
-    _advance(states, RunState.RESOLVED)
+    run_state.advance_to(RunState.RECEIVED)
+    run_state.advance_to(RunState.RESOLVED)
     detail: str | None = None
     try:
         verify_reference(trigger, item)
         verify_revision(trigger, item)
-        outcome = _walk(trigger, item, ports, budget, states)
+        outcome = _walk(run_state, item)
     except Exception as error:  # noqa: BLE001 - every escaping error maps to an outcome
         outcome = outcome_for(error)
         detail = type(error).__name__
-    return _finalize(ports, trigger.key, states, outcome, detail)
+        run_state.emit(f"{detail}: {error}")
+    return _finalize(run_state, outcome, detail)

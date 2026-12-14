@@ -1,0 +1,353 @@
+"""The execution-grant boundary: declaration, denial, redaction and one identity per role.
+
+Every test here drives the real lifecycle with in-memory ports. The run's
+configuration declares its grants and required capabilities; the granted step
+resolves exactly those, denies the run before the executor is started when
+anything is missing, and hands the execution one ``ExecutionRequest``. The
+stored record names the grants and no value, and every log line is redacted.
+"""
+
+from __future__ import annotations
+
+import json
+import typing
+from dataclasses import replace
+from typing import Final
+
+from greenhouses.cli import summarize
+from greenhouses.core import (
+    IDENTITY_KEY,
+    ExecutionRequest,
+    Executor,
+    Outcome,
+    Ports,
+    RunConfig,
+    RunState,
+    SecretValue,
+    SupervisorCredential,
+    WorkItem,
+    scan_trigger,
+)
+from greenhouses.fakes import (
+    FakeClock,
+    InMemoryArtifactStore,
+    InMemoryExecutor,
+    InMemoryLog,
+    InMemoryPublisher,
+    InMemoryRunStateStore,
+    InMemorySecretStore,
+    InMemoryWorkItemSource,
+    sample_artifact_text,
+    sample_work_item,
+)
+from greenhouses.runtime import run
+
+_ROLE: Final = "grant-role"
+_GRANT: Final = "token"
+_GRANT_VALUE: Final = "grant-value-1234"
+_SHORT_VALUE: Final = "x" * 7
+_SUPERVISOR_VALUE: Final = "supervisor-value-9999"
+_SUPERVISOR_PATH: Final = "/run/secrets/supervisor"
+_IDENTITY: Final = "supervisor-bot"
+
+
+class _GrantRole:
+    """A role that requests the given grants and accepts any artifact."""
+
+    def __init__(self, requested: frozenset[str] = frozenset()) -> None:
+        self._requested = requested
+
+    def role(self) -> str:
+        return _ROLE
+
+    def requested_grants(self) -> frozenset[str]:
+        return self._requested
+
+    def build_request(self, item: WorkItem) -> ExecutionRequest:
+        return ExecutionRequest(
+            snapshot=dict(item.content),
+            instructions="do the work",
+            environment={"PATH": "/usr/bin"},
+            arguments=("--flag",),
+        )
+
+    def validate(self, item: WorkItem, artifact: object) -> None:
+        return None
+
+
+class _RevealingExecutor(InMemoryExecutor):
+    """Fails with an error whose message contains the run's first grant value."""
+
+    def start(self, request: ExecutionRequest) -> str:
+        self.requests.append(request)
+        value = next(iter(request.grants.values())).value.reveal()
+        raise RuntimeError(f"the execution leaked {value}")
+
+
+def _ports() -> Ports:
+    return Ports(
+        source=InMemoryWorkItemSource(sample_work_item()),
+        role=_GrantRole(),
+        executor=InMemoryExecutor(sample_artifact_text()),
+        artifacts=InMemoryArtifactStore(),
+        runs=InMemoryRunStateStore(),
+        publisher=InMemoryPublisher(),
+        clock=FakeClock(),
+        secrets=InMemorySecretStore(),
+        log=InMemoryLog(),
+    )
+
+
+def _run_id() -> str:
+    return scan_trigger(sample_work_item()).key
+
+
+def _store() -> InMemorySecretStore:
+    return InMemorySecretStore({(_GRANT, _run_id()): _GRANT_VALUE})
+
+
+def _granting(role: _GrantRole, store: InMemorySecretStore | None = None) -> Ports:
+    return replace(
+        _ports(),
+        role=role,
+        secrets=store if store is not None else _store(),
+    )
+
+
+def test_declared_grant_reaches_the_execution_only_for_its_run() -> None:
+    executor = InMemoryExecutor(sample_artifact_text())
+    ports = replace(_granting(_GrantRole(frozenset({_GRANT}))), executor=executor)
+    config = RunConfig(grants=frozenset({_GRANT}))
+    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert finalization.grants == (_GRANT,)
+    request = executor.requests[0]
+    assert set(request.grants) == {_GRANT}
+    assert request.grants[_GRANT].value.reveal() == _GRANT_VALUE
+    assert request.grants[_GRANT].run_id == _run_id()
+
+
+def test_request_does_not_carry_the_supervisor_credential() -> None:
+    executor = InMemoryExecutor(sample_artifact_text())
+    ports = replace(_ports(), executor=executor)
+    config = RunConfig(
+        supervisor=SupervisorCredential(
+            name="supervisor",
+            value=SecretValue(_SUPERVISOR_VALUE),
+            path=_SUPERVISOR_PATH,
+            identities={_ROLE: _IDENTITY},
+        )
+    )
+    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert config.supervisor is not None
+    assert config.supervisor.value.reveal() == _SUPERVISOR_VALUE
+    request = executor.requests[0]
+    rendered = repr(
+        (dict(request.snapshot), request.instructions, dict(request.environment), request.arguments)
+    )
+    assert _SUPERVISOR_VALUE not in rendered
+    assert _SUPERVISOR_PATH not in rendered
+
+
+def test_executor_port_and_request_reference_no_supervisor_secret() -> None:
+    methods = (
+        Executor.capabilities,
+        Executor.start,
+        Executor.poll,
+        Executor.result,
+        Executor.stop,
+    )
+    rendered = " ".join(repr(typing.get_type_hints(method)) for method in methods)
+    rendered += repr(typing.get_type_hints(ExecutionRequest))
+    assert typing.get_type_hints(Executor.start)["request"] is ExecutionRequest
+    for forbidden in ("Publisher", "SecretStore", "SupervisorCredential"):
+        assert forbidden not in rendered
+
+
+def test_undeclared_grant_denies_without_starting_the_executor() -> None:
+    executor = InMemoryExecutor(sample_artifact_text())
+    publisher = InMemoryPublisher()
+    runs = InMemoryRunStateStore()
+    ports = replace(
+        _granting(_GrantRole(frozenset({_GRANT}))),
+        executor=executor,
+        publisher=publisher,
+        runs=runs,
+    )
+    finalization = run(scan_trigger(sample_work_item()), ports, RunConfig())
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert executor.requests == []
+    assert publisher.published == []
+    assert runs.get(_run_id()) == finalization
+
+
+def test_unresolvable_grant_denies_without_starting_the_executor() -> None:
+    executor = InMemoryExecutor(sample_artifact_text())
+    publisher = InMemoryPublisher()
+    ports = replace(
+        _granting(_GrantRole(frozenset({_GRANT})), InMemorySecretStore()),
+        executor=executor,
+        publisher=publisher,
+    )
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+    )
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert executor.requests == []
+    assert publisher.published == []
+    assert finalization.grants == (_GRANT,)
+
+
+def test_grant_too_short_to_redact_denies_without_starting_the_executor() -> None:
+    executor = InMemoryExecutor(sample_artifact_text())
+    publisher = InMemoryPublisher()
+    store = InMemorySecretStore({(_GRANT, _run_id()): _SHORT_VALUE})
+    ports = replace(
+        _granting(_GrantRole(frozenset({_GRANT})), store),
+        executor=executor,
+        publisher=publisher,
+    )
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+    )
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert executor.requests == []
+    assert publisher.published == []
+
+
+def test_unsupported_capability_denies_without_starting_the_executor() -> None:
+    executor = InMemoryExecutor(sample_artifact_text())
+    publisher = InMemoryPublisher()
+    ports = replace(_ports(), executor=executor, publisher=publisher)
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, RunConfig(capabilities=frozenset({"shell"}))
+    )
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert executor.requests == []
+    assert publisher.published == []
+
+
+def test_configuration_naming_an_identity_denies_without_starting_the_executor() -> None:
+    executor = InMemoryExecutor(sample_artifact_text())
+    publisher = InMemoryPublisher()
+    ports = replace(_ports(), executor=executor, publisher=publisher)
+    finalization = run(scan_trigger(sample_work_item()), ports, RunConfig(identity=_IDENTITY))
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert executor.requests == []
+    assert publisher.published == []
+
+
+def test_artifact_naming_an_identity_denies_and_publishes_nothing() -> None:
+    text = json.dumps({"version": "1", "summary": "s", "content": {IDENTITY_KEY: "someone else"}})
+    publisher = InMemoryPublisher()
+    ports = replace(_ports(), executor=InMemoryExecutor(text), publisher=publisher)
+    finalization = run(scan_trigger(sample_work_item()), ports)
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert finalization.states[-2] is RunState.ARTIFACT_PERSISTED
+    assert publisher.published == []
+
+
+def test_publication_uses_the_identity_resolved_for_the_role() -> None:
+    publisher = InMemoryPublisher()
+    ports = replace(_ports(), publisher=publisher)
+    config = RunConfig(
+        supervisor=SupervisorCredential(
+            name="supervisor",
+            value=SecretValue(_SUPERVISOR_VALUE),
+            path=_SUPERVISOR_PATH,
+            identities={_ROLE: _IDENTITY},
+        )
+    )
+    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert publisher.identities == [_IDENTITY]
+
+
+def test_publication_defaults_to_the_role_name_without_a_supervisor() -> None:
+    publisher = InMemoryPublisher()
+    ports = replace(_ports(), publisher=publisher)
+    finalization = run(scan_trigger(sample_work_item()), ports)
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert publisher.identities == [_ROLE]
+
+
+def test_supervisor_without_an_identity_for_the_role_denies() -> None:
+    publisher = InMemoryPublisher()
+    ports = replace(_ports(), publisher=publisher)
+    config = RunConfig(
+        supervisor=SupervisorCredential(
+            name="supervisor",
+            value=SecretValue(_SUPERVISOR_VALUE),
+            path=_SUPERVISOR_PATH,
+        )
+    )
+    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert publisher.published == []
+
+
+def test_exception_with_a_grant_value_ends_failed_and_the_log_is_redacted() -> None:
+    executor = _RevealingExecutor(sample_artifact_text())
+    runs = InMemoryRunStateStore()
+    publisher = InMemoryPublisher()
+    log = InMemoryLog()
+    ports = replace(
+        _granting(_GrantRole(frozenset({_GRANT}))),
+        executor=executor,
+        runs=runs,
+        publisher=publisher,
+        log=log,
+    )
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+    )
+    record = runs.get(_run_id())
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "RuntimeError"
+    assert record is not None
+    assert record.detail == "RuntimeError"
+    assert _GRANT_VALUE not in repr(record)
+    emitted = "\n".join(log.lines)
+    assert _GRANT_VALUE not in emitted
+    assert "***" in emitted
+    assert publisher.published == []
+
+
+def test_every_stored_record_names_grants_and_no_value() -> None:
+    runs = InMemoryRunStateStore()
+    ports = replace(
+        _granting(_GrantRole(frozenset({_GRANT}))),
+        runs=runs,
+    )
+    run(scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT})))
+    record = runs.get(_run_id())
+    assert record is not None
+    document = {
+        "outcome": record.outcome.value,
+        "states": [state.value for state in record.states],
+        "detail": record.detail,
+        "grants": list(record.grants),
+    }
+    text = json.dumps(document, sort_keys=True)
+    parsed = json.loads(text)
+    assert parsed["grants"] == [_GRANT]
+    assert _GRANT_VALUE not in text
+
+
+def test_run_summary_names_grants_and_no_value() -> None:
+    ports = _granting(_GrantRole(frozenset({_GRANT})))
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+    )
+    text = json.dumps(summarize(finalization, _run_id()), sort_keys=True)
+    parsed = json.loads(text)
+    assert parsed["grants"] == [_GRANT]
+    assert _GRANT_VALUE not in text

@@ -12,11 +12,21 @@ import sys
 from collections.abc import Sequence
 from typing import Final
 
-from greenhouses.core import Outcome, scan_trigger
+from greenhouses.core import Finalization, Outcome, scan_trigger
 from greenhouses.fakes import sample_ports, sample_work_item
 from greenhouses.runtime import run
 
 _USAGE: Final = "usage: greenhouses run"
+
+
+def summarize(finalization: Finalization, run_id: str) -> dict[str, object]:
+    """Return the JSON-ready summary of a run: names and states, never a value."""
+    return {
+        "run_id": run_id,
+        "outcome": finalization.outcome.value,
+        "states": [state.value for state in finalization.states],
+        "grants": list(finalization.grants),
+    }
 
 
 def main(argv: Sequence[str]) -> int:
@@ -26,10 +36,5 @@ def main(argv: Sequence[str]) -> int:
         return 2
     trigger = scan_trigger(sample_work_item())
     finalization = run(trigger, sample_ports())
-    summary = {
-        "run_id": trigger.key,
-        "outcome": finalization.outcome.value,
-        "states": [state.value for state in finalization.states],
-    }
-    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    print(json.dumps(summarize(finalization, trigger.key), sort_keys=True, separators=(",", ":")))
     return 0 if finalization.outcome is Outcome.PUBLISHED else 1

@@ -1,0 +1,117 @@
+"""The credential types: ``SecretValue`` rendering, the store check and the redactor."""
+
+from __future__ import annotations
+
+import json
+from typing import Final
+
+import pytest
+
+from greenhouses.core import (
+    MIN_SECRET_LENGTH,
+    DeniedError,
+    ExecutionGrant,
+    NullSecretStore,
+    Redactor,
+    SecretValue,
+    SupervisorCredential,
+    checked_secret,
+)
+
+_VALUE: Final = "a-long-enough-value"
+_SHORT: Final = "x" * (MIN_SECRET_LENGTH - 1)
+
+
+def test_secret_value_renders_as_stars_through_every_route() -> None:
+    value = SecretValue(_VALUE)
+    assert str(value) == "***"
+    assert repr(value) == "***"
+    assert f"{value}" == "***"
+    assert f"{value!r}" == "***"
+    assert format(value, ">10") == "***"
+
+
+def test_secret_value_reveals_only_through_reveal() -> None:
+    assert SecretValue(_VALUE).reveal() == _VALUE
+
+
+def test_secret_value_refuses_json_serialization() -> None:
+    value = SecretValue(_VALUE)
+    with pytest.raises(TypeError):
+        json.dumps(value)
+    with pytest.raises(TypeError):
+        json.dumps({"value": value})
+
+
+def test_checked_secret_accepts_a_long_enough_value() -> None:
+    assert checked_secret(_VALUE).reveal() == _VALUE
+
+
+def test_checked_secret_refuses_a_value_too_short_to_redact() -> None:
+    with pytest.raises(ValueError, match=str(MIN_SECRET_LENGTH)):
+        checked_secret(_SHORT)
+
+
+def test_null_secret_store_denies_every_resolution() -> None:
+    with pytest.raises(DeniedError):
+        NullSecretStore().resolve("token", "run")
+
+
+def test_execution_grant_repr_names_the_grant_but_not_its_value() -> None:
+    grant = ExecutionGrant(name="token", run_id="run", value=SecretValue(_VALUE))
+    rendered = repr(grant)
+    assert "token" in rendered
+    assert _VALUE not in rendered
+
+
+def test_supervisor_credential_repr_hides_value_and_path() -> None:
+    credential = SupervisorCredential(
+        name="supervisor",
+        value=SecretValue(_VALUE),
+        path="/run/secrets/supervisor",
+    )
+    rendered = repr(credential)
+    assert "supervisor" in rendered
+    assert _VALUE not in rendered
+    assert "/run/secrets/supervisor" not in rendered
+
+
+def test_supervisor_credential_resolves_an_identity_for_a_role() -> None:
+    credential = SupervisorCredential(
+        name="supervisor",
+        value=SecretValue(_VALUE),
+        path="/run/secrets/supervisor",
+        identities={"triage": "triage-bot"},
+    )
+    assert credential.identity_for("triage") == "triage-bot"
+
+
+def test_supervisor_credential_denies_a_role_without_an_identity() -> None:
+    credential = SupervisorCredential(
+        name="supervisor",
+        value=SecretValue(_VALUE),
+        path="/run/secrets/supervisor",
+    )
+    with pytest.raises(DeniedError):
+        credential.identity_for("triage")
+
+
+def test_redactor_replaces_each_exact_value() -> None:
+    redactor = Redactor([SecretValue(_VALUE)])
+    assert redactor.redact(f"the value is {_VALUE}!") == "the value is ***!"
+
+
+def test_redactor_with_no_values_leaves_text_unchanged() -> None:
+    assert Redactor().redact("nothing to hide") == "nothing to hide"
+
+
+def test_redactor_replaces_a_longer_value_before_a_contained_shorter_one() -> None:
+    # Replacing the shorter value first would leave the tail of the longer one.
+    redactor = Redactor([SecretValue("abcdefgh"), SecretValue("abcdefghij")])
+    assert redactor.redact("abcdefghij") == "***"
+
+
+def test_redactor_sees_only_the_values_it_was_built_from() -> None:
+    redactor = Redactor([SecretValue(_VALUE)])
+    assert _VALUE not in repr(redactor)
+    assert redactor.redact("something else") == "something else"

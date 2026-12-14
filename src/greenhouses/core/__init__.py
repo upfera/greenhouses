@@ -26,6 +26,7 @@ parser and the ports the run consumes.
 from __future__ import annotations
 
 from .artifacts import ARTIFACT_VERSION, MAX_ARTIFACT_BYTES, ResultArtifact, parse_artifact
+from .config import RunConfig
 from .errors import (
     ArtifactError,
     DeniedError,
@@ -37,47 +38,74 @@ from .errors import (
     SupersededError,
     TransitionError,
 )
+from .execution import IDENTITY_KEY, ExecutionRequest
 from .outcomes import Outcome, outcome_for
 from .ports import (
     ArtifactStore,
     Clock,
     Executor,
     ExecutorStatus,
+    Log,
+    NullLog,
+    NullSecretStore,
     Ports,
     Publisher,
     RoleContract,
     RunStateStore,
+    SecretStore,
     WorkItemSource,
 )
 from .revisions import revision_of
+from .secrets import (
+    MIN_SECRET_LENGTH,
+    REDACTED,
+    ExecutionGrant,
+    Redactor,
+    SecretValue,
+    SupervisorCredential,
+    checked_secret,
+)
 from .states import ORDER, RunState, advance, transitions
 from .triggers import event_trigger, scan_trigger
 from .work import Finalization, Trigger, TriggerSource, WorkItem, WorkItemRef
 
 __all__ = [
     "ARTIFACT_VERSION",
+    "IDENTITY_KEY",
     "MAX_ARTIFACT_BYTES",
+    "MIN_SECRET_LENGTH",
     "ORDER",
+    "REDACTED",
     "ArtifactError",
     "ArtifactStore",
     "Clock",
     "DeniedError",
     "DomainError",
     "ExecutionError",
+    "ExecutionGrant",
+    "ExecutionRequest",
     "Executor",
     "ExecutorStatus",
     "Finalization",
     "LeaseLostError",
+    "Log",
+    "NullLog",
+    "NullSecretStore",
     "Outcome",
     "Ports",
     "Publisher",
+    "Redactor",
     "ResultArtifact",
     "RoleContract",
+    "RunConfig",
     "RunState",
     "RunStateStore",
+    "SecretStore",
+    "SecretValue",
     "SourceError",
     "StaleError",
     "SupersededError",
+    "SupervisorCredential",
     "TransitionError",
     "Trigger",
     "TriggerSource",
@@ -85,6 +113,7 @@ __all__ = [
     "WorkItemRef",
     "WorkItemSource",
     "advance",
+    "checked_secret",
     "event_trigger",
     "outcome_for",
     "parse_artifact",

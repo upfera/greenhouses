@@ -13,12 +13,15 @@ from typing import Final
 from greenhouses.core import (
     ARTIFACT_VERSION,
     DeniedError,
+    ExecutionRequest,
     ExecutorStatus,
     Finalization,
     Ports,
     ResultArtifact,
+    SecretValue,
     WorkItem,
     WorkItemRef,
+    checked_secret,
     revision_of,
 )
 
@@ -76,32 +79,42 @@ class InMemoryPublisher:
 
     The run id is the trigger's idempotency key, so a repeated publish for the same
     key is a no-op: a retry after a store failure that left no record cannot repeat
-    the side effect.
+    the side effect. The identity each publication used is recorded separately, so a
+    test can see which identity the run resolved for its role.
     """
 
     def __init__(self) -> None:
         self.published: list[tuple[WorkItem, ResultArtifact]] = []
+        self.identities: list[str] = []
         self._published_keys: set[str] = set()
 
-    def publish(self, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None:
+    def publish(self, run_id: str, identity: str, item: WorkItem, artifact: ResultArtifact) -> None:
         if run_id in self._published_keys:
             return
         self._published_keys.add(run_id)
+        self.identities.append(identity)
         self.published.append((item, artifact))
 
 
 class InMemoryExecutor:
     """Reports success with a fixed result text on its first poll.
 
-    The executor API is honoured, but the fake ignores the request it is given
-    and the opaque handle the runtime hands back.
+    The executor API is honoured, but the fake ignores the opaque handle the runtime
+    hands back. Every request it is started with is recorded, so a test can inspect
+    the one channel an execution receives. It declares the capabilities it is given.
     """
 
-    def __init__(self, result_text: str) -> None:
+    def __init__(self, result_text: str, capabilities: frozenset[str] = frozenset()) -> None:
         self._result = result_text
+        self._capabilities = capabilities
         self._handles = 0
+        self.requests: list[ExecutionRequest] = []
 
-    def start(self, _: Mapping[str, str]) -> str:
+    def capabilities(self) -> frozenset[str]:
+        return self._capabilities
+
+    def start(self, request: ExecutionRequest) -> str:
+        self.requests.append(request)
         self._handles += 1
         return str(self._handles)
 
@@ -113,6 +126,34 @@ class InMemoryExecutor:
 
     def stop(self, _: str) -> None:
         return None
+
+
+class InMemorySecretStore:
+    """Resolves a grant from a fixed mapping of ``(name, run_id)`` to text.
+
+    A name that is not present for that run is refused, and so is a value shorter
+    than ``MIN_SECRET_LENGTH`` characters, because one too short cannot be redacted.
+    """
+
+    def __init__(self, values: Mapping[tuple[str, str], str] | None = None) -> None:
+        self._values = dict(values or {})
+
+    def resolve(self, name: str, run_id: str) -> SecretValue:
+        try:
+            value = self._values[(name, run_id)]
+        except KeyError as error:
+            raise LookupError(f"no grant {name!r} for the run {run_id!r}") from error
+        return checked_secret(value)
+
+
+class InMemoryLog:
+    """Keeps every line the run emits, so a test can check what it saw."""
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def emit(self, line: str) -> None:
+        self.lines.append(line)
 
 
 class InMemoryArtifactStore:
@@ -144,8 +185,19 @@ class InMemoryRunStateStore:
 class EchoRole:
     """Builds a request from the item and echoes the same content as the artifact."""
 
-    def build_request(self, item: WorkItem) -> Mapping[str, str]:
-        return dict(item.content)
+    def role(self) -> str:
+        return SAMPLE_SUMMARY
+
+    def requested_grants(self) -> frozenset[str]:
+        return frozenset()
+
+    def build_request(self, item: WorkItem) -> ExecutionRequest:
+        return ExecutionRequest(
+            snapshot=dict(item.content),
+            instructions="",
+            environment={},
+            arguments=(),
+        )
 
     def validate(self, item: WorkItem, artifact: ResultArtifact) -> None:
         if dict(artifact.content) != dict(item.content):
@@ -162,4 +214,6 @@ def sample_ports() -> Ports:
         runs=InMemoryRunStateStore(),
         publisher=InMemoryPublisher(),
         clock=FakeClock(),
+        secrets=InMemorySecretStore(),
+        log=InMemoryLog(),
     )

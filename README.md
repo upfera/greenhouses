@@ -17,12 +17,16 @@ The first vertical slice exists: the domain types, the run lifecycle as a closed
 state machine, the ports the lifecycle consumes and their in-memory
 implementations, the `echo` role, and an offline `greenhouses run` command that
 walks one built-in sample work item. The `greenhouses.core` subpackage holds the
-decisions and `greenhouses.fakes` implements every port in memory. There is no
-real adapter or vendor call, no durable state, no lease or credential, no role
-other than `echo`, and no configuration, scheduling, webhook or packaging yet.
+decisions and `greenhouses.fakes` implements every port in memory. The credential
+boundary is part of the core: supervisor credentials and run-scoped execution
+grants are different types, the `granted` step resolves exactly the grants a run
+declared, an execution receives one typed `ExecutionRequest`, and the run-visible
+output is redacted. There is no real adapter or vendor call, no durable state, no
+lease, no real secret store, no role other than `echo`, and no configuration,
+scheduling, webhook or packaging yet.
 
-The lifecycle, its transition table and the port boundaries are recorded in
-[`docs/adr/`](docs/adr/).
+The lifecycle, its transition table, the port boundaries and the credential
+boundary are recorded in [`docs/adr/`](docs/adr/).
 
 ## Running the lifecycle offline
 
@@ -34,7 +38,7 @@ python -m greenhouses run
 ```
 
 ```json
-{"outcome":"published","run_id":"90b8c478c77fbdcc1041035846e0284e767361413d5c00418d5a452f6f90b21b","states":["received","resolved","configured","prepared","leased","granted","executing","artifact-persisted","validated","published","finalized"]}
+{"grants":[],"outcome":"published","run_id":"90b8c478c77fbdcc1041035846e0284e767361413d5c00418d5a452f6f90b21b","states":["received","resolved","configured","prepared","leased","granted","executing","artifact-persisted","validated","published","finalized"]}
 ```
 
 The run id is the sample trigger's idempotency key, so the summary is
@@ -46,6 +50,38 @@ so the publisher itself is keyed by the run id and treats a repeated call as a
 no-op: the side effect happens at most once per key. The command exits `0` only
 when the outcome is `published` and exits `2` for any argument other than `run`. A
 real wait belongs to a future executor adapter: the polling loop never sleeps.
+
+## Credentials and redaction
+
+The credential boundary is part of the core, not of whichever adapter comes first
+(see [ADR 0003](docs/adr/0003-credential-isolation.md)). Two kinds of credential
+are kept apart:
+
+- A **supervisor credential** lets trusted code read and write the outside world.
+  It never reaches an execution-facing type.
+- An **execution grant** is a named `SecretValue` scoped to one run. It is the only
+  credential an execution may hold.
+
+A run's configuration declares the grant names it needs and the executor
+capabilities it requires. The `granted` step resolves exactly those grants and
+hands the execution one `ExecutionRequest` — the work-item snapshot, the
+instructions, an environment mapping, the arguments and the grants. A grant the
+role requests but the run did not declare, a declared grant that cannot be
+resolved, and a required capability the executor does not declare each end the run
+`denied`, a terminal outcome distinct from `failed`, before the executor is
+started. There is no fallback to fewer permissions. Neither a result artifact nor
+the run's configuration may name a publishing identity: one that tries is rejected
+and the run ends `denied`, and publication otherwise uses the identity the
+supervisor resolved for the run's role.
+
+A `SecretValue` renders as `***` through `str`, `repr` and formatting, refuses JSON
+serialization and exposes its value only through `reveal()`; a store refuses a
+value shorter than eight characters. One redactor, built from the values handed out
+in the run, replaces each exact occurrence with `***` in the stored record, the run
+summary and every log line the run emits. A record may name a grant and never
+contains its value. **Redaction matches exact values only:** it sees only the
+values it was built from and does not detect encoded, split or transformed forms
+such as base64, URL encoding or substrings, and no effort is made to.
 
 ## Setup
 
