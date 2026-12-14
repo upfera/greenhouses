@@ -26,6 +26,9 @@ dist/
 .mypy_cache/
 .ruff_cache/
 
+# Agent scratch memory
+.openhands/
+
 # Coverage
 .coverage
 .coverage.*

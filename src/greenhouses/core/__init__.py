@@ -17,4 +17,78 @@ files. It rejects:
 
 The list is closed on purpose: it covers these rules only, and every other route
 around the boundary is deliberately left unchecked.
+
+The modules above re-export the public face of the core: the domain types, the
+lifecycle and its closed transition table, the outcome mapping, the result-artifact
+parser and the ports the run consumes.
 """
+
+from __future__ import annotations
+
+from .artifacts import ARTIFACT_VERSION, MAX_ARTIFACT_BYTES, ResultArtifact, parse_artifact
+from .errors import (
+    ArtifactError,
+    DeniedError,
+    DomainError,
+    ExecutionError,
+    LeaseLostError,
+    SourceError,
+    StaleError,
+    SupersededError,
+    TransitionError,
+)
+from .outcomes import Outcome, outcome_for
+from .ports import (
+    ArtifactStore,
+    Clock,
+    Executor,
+    ExecutorStatus,
+    Ports,
+    Publisher,
+    RoleContract,
+    RunStateStore,
+    WorkItemSource,
+)
+from .revisions import revision_of
+from .states import ORDER, RunState, advance, transitions
+from .triggers import event_trigger, scan_trigger
+from .work import Finalization, Trigger, TriggerSource, WorkItem, WorkItemRef
+
+__all__ = [
+    "ARTIFACT_VERSION",
+    "MAX_ARTIFACT_BYTES",
+    "ORDER",
+    "ArtifactError",
+    "ArtifactStore",
+    "Clock",
+    "DeniedError",
+    "DomainError",
+    "ExecutionError",
+    "Executor",
+    "ExecutorStatus",
+    "Finalization",
+    "LeaseLostError",
+    "Outcome",
+    "Ports",
+    "Publisher",
+    "ResultArtifact",
+    "RoleContract",
+    "RunState",
+    "RunStateStore",
+    "SourceError",
+    "StaleError",
+    "SupersededError",
+    "TransitionError",
+    "Trigger",
+    "TriggerSource",
+    "WorkItem",
+    "WorkItemRef",
+    "WorkItemSource",
+    "advance",
+    "event_trigger",
+    "outcome_for",
+    "parse_artifact",
+    "revision_of",
+    "scan_trigger",
+    "transitions",
+]
