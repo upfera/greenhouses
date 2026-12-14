@@ -21,6 +21,11 @@ that rejects the finalization is surfaced the same way: the store error maps to 
 terminal outcome, so the caller never receives ``published`` for a run whose
 record was not stored.
 
+Logging is best-effort on top of that guarantee. The ``emit`` helper applies the
+run's redactor and swallows any failure of the log sink, so a sink that raises
+cannot interrupt a step or the finalization: a sink failure never changes a run's
+outcome and never leaves a published side effect unrecorded.
+
 The trigger key is the run's idempotency key. Before any work, the runtime reads
 the run-state store for that key: a key that already published returns its stored
 finalization without executing again, so a retry cannot repeat the side effect. A
@@ -96,8 +101,19 @@ class _Run:
     redactor: Redactor = field(default_factory=Redactor)
 
     def emit(self, line: str) -> None:
-        """Emit one log line with the run's redactor applied."""
-        self.ports.log.emit(self.redactor.redact(line))
+        """Emit one log line with the run's redactor applied, best-effort.
+
+        A log sink is not part of a run's outcome: a sink that raises must not
+        interrupt a step or the finalization, so its failure is swallowed here.
+        This matters most for the failure line emitted from inside the ``except``
+        handler below, where a second sink failure would otherwise escape before the
+        run is recorded, and for the success line emitted after the side effect,
+        where it would otherwise leave a published side effect without a record.
+        """
+        try:
+            self.ports.log.emit(self.redactor.redact(line))
+        except Exception:  # noqa: BLE001 - a log sink failure must not escape
+            return None
 
     def advance_to(self, target: RunState) -> None:
         """Move through the transition table and record the state."""
