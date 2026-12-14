@@ -102,20 +102,46 @@ class Redactor:
     """Replaces each exact value it was built with by ``***`` in the text given.
 
     It sees only the values it is built from. Encoded, split or transformed forms
-    of a value are out of scope; only an exact occurrence is replaced.
+    of a value are out of scope; only an exact occurrence is replaced. Matches are
+    found against the original text and applied in one pass, so values that overlap
+    are both redacted rather than one surviving as a fragment of the other.
     """
 
     __slots__ = ("_values",)
 
     def __init__(self, values: Iterable[SecretValue] = ()) -> None:
-        # Longest first, so a value that contains another is replaced before it.
-        self._values = tuple(sorted({value.reveal() for value in values}, key=len, reverse=True))
+        self._values = tuple({value.reveal() for value in values})
 
     def redact(self, text: str) -> str:
         """Return ``text`` with every exact occurrence of a value replaced."""
+        spans = self._spans(text)
+        if not spans:
+            return text
+        pieces: list[str] = []
+        cursor = 0
+        for start, end in spans:
+            pieces.append(text[cursor:start])
+            pieces.append(REDACTED)
+            cursor = end
+        pieces.append(text[cursor:])
+        return "".join(pieces)
+
+    def _spans(self, text: str) -> list[tuple[int, int]]:
+        """Return the sorted, disjoint spans of ``text`` covered by any value."""
+        found: list[tuple[int, int]] = []
         for value in self._values:
-            text = text.replace(value, REDACTED)
-        return text
+            start = text.find(value)
+            while start != -1:
+                found.append((start, start + len(value)))
+                start = text.find(value, start + 1)
+        found.sort()
+        merged: list[list[int]] = []
+        for start, end in found:
+            if merged and start < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return [(start, end) for start, end in merged]
 
     def __repr__(self) -> str:
         return "Redactor()"

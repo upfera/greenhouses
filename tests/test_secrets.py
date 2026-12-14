@@ -111,6 +111,26 @@ def test_redactor_replaces_a_longer_value_before_a_contained_shorter_one() -> No
     assert redactor.redact("abcdefghij") == "***"
 
 
+def test_redactor_redacts_two_overlapping_values_completely() -> None:
+    # The two values share the character at index 8, so each one overlaps the other.
+    # Replacing either first would leave the other as an eight-character fragment;
+    # the values are collected from a set, so the survivor would even vary per run.
+    redactor = Redactor([SecretValue("abcdefgh1"), SecretValue("1ABCDEFGH")])
+    assert redactor.redact("abcdefgh1ABCDEFGH") == "***"
+
+
+def test_redactor_merges_overlapping_spans_into_one_marker() -> None:
+    # The second value starts inside the first and ends after it, so the merge must
+    # extend the first span rather than keep the first value's shorter end.
+    redactor = Redactor([SecretValue("abcdefgh"), SecretValue("cdefghij")])
+    assert redactor.redact("abcdefghij") == "***"
+
+
+def test_redactor_replaces_a_value_repeated_in_the_text() -> None:
+    redactor = Redactor([SecretValue("abcdefgh")])
+    assert redactor.redact("abcdefgh and abcdefgh") == "*** and ***"
+
+
 def test_redactor_sees_only_the_values_it_was_built_from() -> None:
     redactor = Redactor([SecretValue(_VALUE)])
     assert _VALUE not in repr(redactor)
