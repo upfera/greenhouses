@@ -50,6 +50,17 @@ _SUPERVISOR_VALUE: Final = "supervisor-value-9999"
 _SUPERVISOR_PATH: Final = "/run/secrets/supervisor"
 _IDENTITY: Final = "supervisor-bot"
 
+# A grant name is run-visible output, so a name that carries a resolved value must be
+# redacted too: the reported edge case where a name equals its own value, the sibling
+# where a name equals another grant's value, and the partial resolution where a value
+# is handed out before a later grant fails.
+_NAME_AS_VALUE: Final = "name-is-the-value"
+_CROSS_NAME: Final = "declared-name"
+_CROSS_VALUE_NAME: Final = "other-grant"
+_CROSS_VALUE: Final = "other-grant-value-1"
+_PARTIAL_FIRST: Final = "alpha-declared"
+_PARTIAL_SECOND: Final = "beta-declared"
+
 
 class _GrantRole:
     """A role that requests the given grants and accepts any artifact."""
@@ -351,3 +362,73 @@ def test_run_summary_names_grants_and_no_value() -> None:
     parsed = json.loads(text)
     assert parsed["grants"] == [_GRANT]
     assert _GRANT_VALUE not in text
+
+
+def test_grant_name_equal_to_its_own_value_is_redacted_everywhere() -> None:
+    runs = InMemoryRunStateStore()
+    store = InMemorySecretStore({(_NAME_AS_VALUE, _run_id()): _NAME_AS_VALUE})
+    ports = replace(
+        _granting(_GrantRole(frozenset({_NAME_AS_VALUE})), store),
+        runs=runs,
+    )
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_NAME_AS_VALUE}))
+    )
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert finalization.grants == ("***",)
+    record = runs.get(_run_id())
+    assert record is not None
+    assert record.grants == ("***",)
+    text = json.dumps(summarize(finalization, _run_id()), sort_keys=True)
+    assert _NAME_AS_VALUE not in text
+    assert json.loads(text)["grants"] == ["***"]
+
+
+def test_grant_name_equal_to_another_grants_value_is_redacted() -> None:
+    runs = InMemoryRunStateStore()
+    store = InMemorySecretStore(
+        {(_CROSS_NAME, _run_id()): _CROSS_VALUE_NAME, (_CROSS_VALUE_NAME, _run_id()): _CROSS_VALUE}
+    )
+    ports = replace(
+        _granting(_GrantRole(frozenset({_CROSS_NAME, _CROSS_VALUE_NAME})), store),
+        runs=runs,
+    )
+    finalization = run(
+        scan_trigger(sample_work_item()),
+        ports,
+        RunConfig(grants=frozenset({_CROSS_NAME, _CROSS_VALUE_NAME})),
+    )
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert finalization.grants == (_CROSS_NAME, "***")
+    record = runs.get(_run_id())
+    assert record is not None
+    assert _CROSS_VALUE_NAME not in repr(record)
+    assert _CROSS_VALUE not in repr(record)
+    text = json.dumps(summarize(finalization, _run_id()), sort_keys=True)
+    assert _CROSS_VALUE_NAME not in text
+    assert _CROSS_VALUE not in text
+
+
+def test_value_handed_out_before_a_failing_grant_is_redacted() -> None:
+    runs = InMemoryRunStateStore()
+    log = InMemoryLog()
+    store = InMemorySecretStore({(_PARTIAL_FIRST, _run_id()): _PARTIAL_SECOND})
+    ports = replace(
+        _granting(_GrantRole(frozenset({_PARTIAL_FIRST, _PARTIAL_SECOND})), store),
+        runs=runs,
+        log=log,
+    )
+    finalization = run(
+        scan_trigger(sample_work_item()),
+        ports,
+        RunConfig(grants=frozenset({_PARTIAL_FIRST, _PARTIAL_SECOND})),
+    )
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert finalization.grants == (_PARTIAL_FIRST, "***")
+    record = runs.get(_run_id())
+    assert record is not None
+    assert _PARTIAL_SECOND not in repr(record)
+    emitted = "\n".join(log.lines)
+    assert _PARTIAL_SECOND not in emitted
+    assert "***" in emitted

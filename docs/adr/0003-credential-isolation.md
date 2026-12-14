@@ -55,7 +55,8 @@ replaces each exact occurrence with `***` in the stored record, the run summary
 and every log line the run emits. It sees only those values. It matches exact
 values only: encoded, split or transformed forms (base64, URL encoding,
 substrings, case changes) are out of scope and are not detected. A record may name
-a grant and never contains its value.
+a grant and never contains its value; a grant name that carries a resolved value
+is redacted the same way, so no value reaches run-visible output through a name.
 
 **One identity per role.** The supervisor resolves the publishing identity from the
 run's role; with no supervisor credential the identity is the role name. Neither a

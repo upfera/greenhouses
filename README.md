@@ -79,11 +79,13 @@ serialization and exposes its value only through `reveal()`; a store refuses a
 value shorter than eight characters. One redactor, built from the values handed out
 in the run, replaces each exact occurrence with `***` in the stored record, the run
 summary and every log line the run emits. A record may name a grant and never
-contains its value. Logging is best-effort: a log sink that raises is swallowed by
-the runtime, so it cannot change a run's outcome or leave a published side effect
-without its record. **Redaction matches exact values only:** it sees only the
-values it was built from and does not detect encoded, split or transformed forms
-such as base64, URL encoding or substrings, and no effort is made to.
+contains its value; a grant name that carries a resolved value is redacted the same
+way, so no value reaches run-visible output through a name. Logging is
+best-effort: a log sink that raises is swallowed by the runtime, so it cannot
+change a run's outcome or leave a published side effect without its record.
+**Redaction matches exact values only:** it sees only the values it was built from
+and does not detect encoded, split or transformed forms such as base64, URL
+encoding or substrings, and no effort is made to.
 
 ## Setup
 

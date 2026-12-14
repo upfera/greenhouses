@@ -11,8 +11,9 @@ grants and its required capabilities and may carry a supervisor credential; an
 identity named there, or by the result artifact, ends the run ``denied``. The
 executor receives one ``ExecutionRequest`` and nothing else: no publisher, no
 secret store and no supervisor credential is reachable from it. A redactor built
-from the values handed out is applied to every log line the run emits, so no
-resolved value reaches a line; it sees only those values.
+from the values handed out is applied to every log line the run emits and to the
+grant names in the stored record and the summary, so no resolved value reaches a
+line, a record or a summary; it sees only those values.
 
 The runtime never lets an error escape: it maps the error to a terminal outcome,
 records the run and returns the finalization. A failure of the ``resolved`` step
@@ -188,18 +189,24 @@ def _check_configuration(ports: Ports, config: RunConfig) -> None:
         raise DeniedError(f"the executor does not declare the capability {min(missing)!r}")
 
 
-def _resolve_grants(ports: Ports, config: RunConfig, run_id: str) -> dict[str, ExecutionGrant]:
-    """Resolve exactly the declared grants; an undeclared or missing one denies the run."""
-    undeclared = ports.role.requested_grants() - config.grants
+def _resolve_grants(run: _Run) -> dict[str, ExecutionGrant]:
+    """Resolve exactly the declared grants; an undeclared or missing one denies the run.
+
+    The redactor is armed with each value as it is handed out, not only once every
+    grant resolved, so a value the store returned before a later grant fails is still
+    known to the redactor that redacts the run's record, summary and log lines.
+    """
+    undeclared = run.ports.role.requested_grants() - run.config.grants
     if undeclared:
         raise DeniedError(f"the run requested the undeclared grant {min(undeclared)!r}")
     grants: dict[str, ExecutionGrant] = {}
-    for name in sorted(config.grants):
+    for name in sorted(run.config.grants):
         try:
-            value = ports.secrets.resolve(name, run_id)
+            value = run.ports.secrets.resolve(name, run.trigger.key)
         except Exception as error:
             raise DeniedError(f"the grant {name!r} cannot be resolved") from error
-        grants[name] = ExecutionGrant(name=name, run_id=run_id, value=value)
+        grants[name] = ExecutionGrant(name=name, run_id=run.trigger.key, value=value)
+        run.redactor = Redactor(grant.value for grant in grants.values())
     return grants
 
 
@@ -207,8 +214,7 @@ def grant(run: _Run, request: ExecutionRequest) -> ExecutionRequest:
     """The ``granted`` step: check the declaration, resolve the grants, arm the redactor."""
     _check_configuration(run.ports, run.config)
     run.grants = tuple(sorted(run.config.grants))
-    resolved = _resolve_grants(run.ports, run.config, run.trigger.key)
-    run.redactor = Redactor(secret.value for secret in resolved.values())
+    resolved = _resolve_grants(run)
     return replace(request, grants=resolved)
 
 
@@ -294,9 +300,16 @@ def _record(ports: Ports, run_id: str, finalization: Finalization) -> Finalizati
 
 
 def _finalize(run: _Run, outcome: Outcome, detail: str | None) -> Finalization:
-    """Advance to ``finalized`` and return the finalization that was recorded."""
+    """Advance to ``finalized`` and return the finalization that was recorded.
+
+    The grant names are redacted too: a name is run-visible output, and a name that
+    contains a resolved value would otherwise disclose it through the record and the
+    summary even though the redactor is armed. A name is kept only when it shares no
+    value with the run, so a record still names its grants in the ordinary case.
+    """
     run.advance_to(RunState.FINALIZED)
-    finalization = Finalization(outcome, tuple(run.states), detail, run.grants)
+    grants = tuple(run.redactor.redact(name) for name in run.grants)
+    finalization = Finalization(outcome, tuple(run.states), detail, grants)
     return _record(run.ports, run.trigger.key, finalization)
 
 
