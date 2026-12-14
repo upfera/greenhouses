@@ -82,8 +82,9 @@ def test_parse_artifact_rejects_oversized_text_before_encoding() -> None:
             encoded = True
             return super().encode(encoding, errors)
 
+    oversized = _Oversized("x" * (MAX_ARTIFACT_BYTES + 1))
     with pytest.raises(ArtifactError) as info:
-        parse_artifact(_Oversized("x" * (MAX_ARTIFACT_BYTES + 1)))
+        parse_artifact(oversized)
     assert str(MAX_ARTIFACT_BYTES) in str(info.value)
     assert not encoded
 

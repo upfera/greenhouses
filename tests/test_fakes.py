@@ -52,8 +52,9 @@ def test_in_memory_source_returns_its_item() -> None:
 
 def test_in_memory_source_rejects_another_reference() -> None:
     source = InMemoryWorkItemSource(_ITEM)
+    other = WorkItemRef("other")
     with pytest.raises(LookupError):
-        source.read(WorkItemRef("other"))
+        source.read(other)
 
 
 def test_in_memory_publisher_records_publications() -> None:
