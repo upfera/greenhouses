@@ -19,6 +19,7 @@ content, including content returned under a stale revision field, ends it
 from __future__ import annotations
 
 import contextlib
+import math
 from collections.abc import Mapping
 from typing import Final
 
@@ -86,7 +87,14 @@ def configure(ports: Ports, item: WorkItem) -> Mapping[str, str]:
 
 
 def prepare(ports: Ports, budget: float) -> float:
-    """The ``prepared`` step: start the execution budget at the current instant."""
+    """The ``prepared`` step: start the execution budget at the current instant.
+
+    A non-finite budget is rejected before the deadline is formed. ``NaN`` and
+    positive infinity would make the deadline non-finite, so ``clock.now() >=
+    deadline`` would never hold and the poll loop would never spend the budget.
+    """
+    if not math.isfinite(budget):
+        raise ExecutionError(f"the execution budget must be finite, not {budget!r}")
     return ports.clock.now() + budget
 
 

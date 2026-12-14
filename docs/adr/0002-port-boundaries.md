@@ -37,7 +37,10 @@ single named constant `EXECUTION_BUDGET` in `greenhouses.runtime`. The loop neve
 sleeps; the real wait belongs to a future executor adapter. When the budget is spent
 the runtime calls `stop` and the run ends `failed`. The deadline is checked before a
 terminal status is accepted, so a success reported at or after the deadline is not
-taken: the budget bounds the work whatever the final status says.
+taken: the budget bounds the work whatever the final status says. A non-finite
+budget is rejected before the deadline is formed — `NaN` and positive infinity would
+make the deadline non-finite, so the budget would never be seen as spent and the
+loop would never end — and the run ends `failed` instead.
 
 ## Consequences
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Final
@@ -488,6 +489,20 @@ def test_success_after_the_budget_is_spent_ends_failed() -> None:
 
 def test_budget_is_one_named_constant() -> None:
     assert isinstance(EXECUTION_BUDGET, float)
+    assert math.isfinite(EXECUTION_BUDGET)
+
+
+@pytest.mark.parametrize("budget", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_budget_is_rejected_before_the_executor_runs(budget: float) -> None:
+    executor = _NeverFinishingExecutor()
+    publisher = InMemoryPublisher()
+    ports = replace(_wired_ports(), executor=executor, publisher=publisher)
+    finalization = run(_trigger(), ports, budget=budget)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "ExecutionError"
+    assert finalization.states[-2] is RunState.CONFIGURED
+    assert executor.stops == 0
+    assert publisher.published == []
 
 
 def test_execution_error_is_not_a_domain_error() -> None:
