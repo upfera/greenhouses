@@ -1,10 +1,16 @@
-"""A run-state store that rejects the finalization must not report success.
+"""The run-state store's two jobs: rejecting a finalization and caching a publish.
 
 The finalization is the run's record. When the store refuses it the run has not
 been recorded, so the runtime must not return the outcome that could not be
 stored — a ``published`` would invite a retry that repeats the side effect. The
 store error is surfaced through the same outcome mapping and only its type name is
 kept, and no store failure escapes the runtime.
+
+The trigger key is also the idempotency key. A key that already published returns
+its stored finalization without executing again, so a repeated invocation cannot
+repeat the side effect; a key that ended any other way is not cached and may be
+retried. A store that cannot be read leaves that question open, so the run fails
+closed rather than risk publishing twice.
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ from greenhouses.core import (
     Outcome,
     Ports,
     RunState,
+    event_trigger,
     scan_trigger,
 )
 from greenhouses.fakes import (
@@ -101,3 +108,59 @@ def test_rejected_finalization_maps_the_store_error(error: BaseException, outcom
     assert finalization.outcome is outcome
     assert finalization.detail == type(error).__name__
     assert finalization.states[-1] is RunState.FINALIZED
+
+
+class _UnreadableRunStateStore:
+    """Reads raise; writes are accepted, so a failed read can still be recorded."""
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+        self.records: dict[str, Finalization] = {}
+
+    def get(self, run_id: str) -> Finalization | None:
+        raise self._error
+
+    def put(self, run_id: str, finalization: Finalization) -> None:
+        self.records[run_id] = finalization
+
+
+def test_a_published_run_is_returned_without_publishing_again() -> None:
+    publisher = InMemoryPublisher()
+    store = InMemoryRunStateStore()
+    trigger = scan_trigger(sample_work_item())
+    ports = replace(_ports(), runs=store, publisher=publisher)
+    first = run(trigger, ports)
+    assert first.outcome is Outcome.PUBLISHED
+    assert len(publisher.published) == 1
+    second = run(trigger, ports)
+    assert second == first
+    assert store.get(trigger.key) == first
+    assert len(publisher.published) == 1
+
+
+def test_a_published_key_does_not_short_circuit_another_key() -> None:
+    publisher = InMemoryPublisher()
+    store = InMemoryRunStateStore()
+    ports = replace(_ports(), runs=store, publisher=publisher)
+    published = scan_trigger(sample_work_item())
+    other = event_trigger(sample_work_item().reference, 1)
+    first = run(published, ports)
+    second = run(other, ports)
+    assert first.outcome is Outcome.PUBLISHED
+    assert second.outcome is Outcome.PUBLISHED
+    assert len(publisher.published) == 2
+    assert store.get(other.key) == second
+
+
+def test_a_store_read_failure_fails_closed_without_publishing() -> None:
+    publisher = InMemoryPublisher()
+    store = _UnreadableRunStateStore(RuntimeError(_MARKER))
+    trigger = scan_trigger(sample_work_item())
+    ports = replace(_ports(), runs=store, publisher=publisher)
+    finalization = run(trigger, ports)
+    assert publisher.published == []
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "RuntimeError"
+    assert finalization.states == (RunState.FINALIZED,)
+    assert store.records[trigger.key] == finalization
+    assert _MARKER not in repr(finalization)

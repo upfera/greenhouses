@@ -9,6 +9,13 @@ run-state store that rejects the finalization is surfaced the same way: the stor
 error maps to a terminal outcome, so the caller never receives ``published`` for a
 run whose record was not stored.
 
+The trigger key is the run's idempotency key. Before any work, the runtime reads
+the run-state store for that key: a key that already published returns its stored
+finalization without executing again, so a retry cannot repeat the side effect. A
+key that ended any other way performed no side effect and is not cached, so it can
+be retried. If the store cannot be read, the run cannot know whether the side
+effect already happened, so it fails closed and does not execute.
+
 Freshness is checked twice, with the same content-integrity invariant. At
 ``resolved`` the item must carry the reference the trigger named and its revision
 must describe its own content, and a scan trigger must still derive the key it was
@@ -215,12 +222,36 @@ def _walk(
     return Outcome.PUBLISHED
 
 
+def _stored_publish(ports: Ports, run_id: str) -> Finalization | None:
+    """Return the finalization of an already-published run, or ``None``.
+
+    The trigger key is the run's idempotency key: the side effect already happened
+    for a key that published, so a repeated invocation returns the stored record
+    instead of calling the publisher again. A run that ended any other way
+    performed no side effect and is not cached, so it can be retried.
+    """
+    stored = ports.runs.get(run_id)
+    if stored is not None and stored.outcome is Outcome.PUBLISHED:
+        return stored
+    return None
+
+
 def run(trigger: Trigger, ports: Ports, budget: float = EXECUTION_BUDGET) -> Finalization:
     """Walk ``trigger`` through every state and say how the run ended.
 
-    The trigger key is the run id the finalization is recorded under.
+    The trigger key is the run id the finalization is recorded under, and its
+    idempotency key: a key that already published returns its stored finalization
+    without executing again.
     """
     states: list[RunState] = []
+    try:
+        stored = _stored_publish(ports, trigger.key)
+    except Exception as error:  # noqa: BLE001 - a store read failure must not escape
+        # Without the idempotency read the run cannot know whether the side effect
+        # already happened, so it fails closed rather than risk publishing twice.
+        return _finalize(ports, trigger.key, states, outcome_for(error), type(error).__name__)
+    if stored is not None:
+        return stored
     try:
         item = resolve(ports, trigger)
     except Exception as error:  # noqa: BLE001 - a source failure leaves no record

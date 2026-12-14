@@ -41,6 +41,13 @@ be stored: it maps the store error through the same outcome function, keeps only
 type name, and returns that instead. A run is therefore never reported `published`
 when its finalization was not persisted, and no store failure escapes the runtime.
 
+The trigger key is also the run's idempotency key. Before it starts any work, the
+runtime reads the run-state store for that key. A key that already published returns
+its stored finalization without executing again, so a repeated trigger cannot repeat
+the side effect. A run that ended any other way performed no side effect, so it is
+not cached and can be retried. A store that cannot be read leaves the question open,
+so the run fails closed rather than risk publishing twice.
+
 The runtime re-reads the outside world at both ends of the run. A scan trigger's key
 is the revision the scan saw. Once the item is resolved, the runtime verifies that
 the source returned the item the trigger named, that the item's own revision still
@@ -64,4 +71,5 @@ against its own content and re-read before publishing.
   arrives.
 - The state machine is complete now, so later ports do not reshape it.
 - A run is recorded under the trigger key, the run id, so a finalization can be
-  looked up by the unit of work it belongs to.
+  looked up by the unit of work it belongs to, and a repeated trigger for a key that
+  already published returns that record instead of publishing again.
