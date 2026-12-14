@@ -427,7 +427,8 @@ def test_each_port_failure_leaves_the_run_finalized() -> None:
     ):
         finalization = run(_trigger(), ports)
         assert finalization.states[-1] is RunState.FINALIZED
-        assert isinstance(finalization.outcome, Outcome)
+        assert finalization.outcome is Outcome.FAILED
+        assert finalization.detail == "RuntimeError"
 
 
 _ARTIFACT_DEFECTS: Final = {

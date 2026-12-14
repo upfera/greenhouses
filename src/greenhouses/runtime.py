@@ -4,7 +4,10 @@ Eleven states, the closed transition table in ``greenhouses.core`` and one named
 function per step. ``leased`` and ``granted`` are explicit no-ops until their ports
 arrive. The runtime never lets an error escape: it maps the error to a terminal
 outcome, records the run and returns the finalization. A failure of the
-``resolved`` step itself (the work-item source read) leaves no record by design.
+``resolved`` step itself (the work-item source read) leaves no record by design. A
+run-state store that rejects the finalization is surfaced the same way: the store
+error maps to a terminal outcome, so the caller never receives ``published`` for a
+run whose record was not stored.
 
 Freshness is checked twice, with the same content-integrity invariant. At
 ``resolved`` the item must carry the reference the trigger named and its revision
@@ -18,7 +21,6 @@ content, including content returned under a stale revision field, ends it
 
 from __future__ import annotations
 
-import contextlib
 import math
 from collections.abc import Mapping
 from typing import Final
@@ -32,7 +34,6 @@ from greenhouses.core import (
     Ports,
     ResultArtifact,
     RunState,
-    RunStateStore,
     SourceError,
     StaleError,
     Trigger,
@@ -167,20 +168,28 @@ def _advance(states: list[RunState], target: RunState) -> None:
     states.append(target)
 
 
-def _record(runs: RunStateStore, run_id: str, finalization: Finalization) -> None:
-    """Store the finalization, letting no store failure escape the runtime."""
-    with contextlib.suppress(Exception):
-        runs.put(run_id, finalization)
+def _record(ports: Ports, run_id: str, finalization: Finalization) -> Finalization:
+    """Store the finalization, surfacing a store failure as a ``failed`` finalization.
+
+    A store that rejects the finalization has not recorded the run, so the caller
+    must not be told the run ended with the outcome that could not be stored: a
+    ``published`` would invite a retry that repeats the side effect. The store error
+    maps through the same outcome function as every other error, and only its type
+    name is kept, never its message. No store failure escapes the runtime.
+    """
+    try:
+        ports.runs.put(run_id, finalization)
+    except Exception as error:  # noqa: BLE001 - a store failure must not escape
+        return Finalization(outcome_for(error), finalization.states, type(error).__name__)
+    return finalization
 
 
 def _finalize(
     ports: Ports, run_id: str, states: list[RunState], outcome: Outcome, detail: str | None
 ) -> Finalization:
-    """Advance to ``finalized``, record the run and return it."""
+    """Advance to ``finalized`` and return the finalization that was recorded."""
     _advance(states, RunState.FINALIZED)
-    finalization = Finalization(outcome, tuple(states), detail)
-    _record(ports.runs, run_id, finalization)
-    return finalization
+    return _record(ports, run_id, Finalization(outcome, tuple(states), detail))
 
 
 def _walk(

@@ -35,6 +35,12 @@ it to a terminal outcome, records the run as `finalized` and returns. A failure 
 the `resolved` step itself — the work-item source read — leaves no record at all,
 because a run that never resolved a work item is not a unit of work worth keeping.
 
+Recording is part of finalization. A run-state store that rejects the finalization
+has not recorded the run, so the runtime does not return the outcome that could not
+be stored: it maps the store error through the same outcome function, keeps only its
+type name, and returns that instead. A run is therefore never reported `published`
+when its finalization was not persisted, and no store failure escapes the runtime.
+
 The runtime re-reads the outside world at both ends of the run. A scan trigger's key
 is the revision the scan saw. Once the item is resolved, the runtime verifies that
 the source returned the item the trigger named, that the item's own revision still
