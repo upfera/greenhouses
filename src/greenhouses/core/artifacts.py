@@ -4,9 +4,10 @@ Version ``"1"`` is a JSON object with exactly ``version``, ``summary`` and
 ``content``: a string, a string, and an object mapping strings to strings. The text
 is rejected above ``MAX_ARTIFACT_BYTES`` (the limit is named in the error), on a
 duplicate key, on the constants ``NaN`` and ``Infinity``, on an unknown version or
-key, on a missing key and on a wrong type. Text that cannot be encoded to UTF-8 and
-text nested deeply enough to exhaust the decoder's recursion are rejected as well,
-so every rejection is an ``ArtifactError``. Nothing is truncated.
+key, on a missing key and on a wrong type. Text that cannot be encoded to UTF-8,
+text nested deeply enough to exhaust the decoder's recursion, and an integer longer
+than the interpreter's digit-conversion limit are rejected as well, so every
+rejection is an ``ArtifactError``. Nothing is truncated.
 """
 
 from __future__ import annotations
@@ -46,10 +47,19 @@ def parse_artifact(text: str) -> ResultArtifact:
         raise ArtifactError(f"artifact text is above the {MAX_ARTIFACT_BYTES}-byte limit")
     try:
         document = json.loads(text, object_pairs_hook=_object, parse_constant=_constant)
+    except ArtifactError:
+        # The hooks above raise this from inside the decoder; keep its message.
+        raise
     except json.JSONDecodeError as error:
         raise ArtifactError(f"artifact text is not JSON: {error.msg}") from error
     except RecursionError as error:
         raise ArtifactError("artifact text is too deeply nested") from error
+    except ValueError as error:
+        # An integer with more digits than the interpreter's conversion limit makes
+        # json.loads raise a bare ValueError rather than a JSONDecodeError, and a
+        # digit limit well below the byte limit means the text can still fit. It is
+        # invalid content, not a caller bug, so it becomes the parser's own error.
+        raise ArtifactError(f"artifact text is not JSON: {error}") from error
     return _artifact(document)
 
 

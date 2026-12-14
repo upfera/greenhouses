@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Final
@@ -449,6 +450,30 @@ def test_artifact_defect_fails_without_publishing(text: str) -> None:
     )
     finalization = run(_trigger(), ports)
     assert finalization.outcome is Outcome.FAILED
+    assert finalization.states[-1] is RunState.FINALIZED
+    assert RunState.PUBLISHED not in finalization.states
+    assert publisher.published == []
+
+
+def test_oversized_integer_artifact_fails_the_run_as_an_artifact_error() -> None:
+    # A JSON integer above the interpreter's digit-conversion limit fits under the
+    # byte limit but makes the decoder raise a bare ValueError. It must be recorded
+    # as the parser's own error, not leaked as a ValueError, and publish nothing.
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        text = '{"version":"1","summary":"s","content":{"a":' + "9" * 4301 + "}}"
+        publisher = InMemoryPublisher()
+        ports = replace(
+            _wired_ports(),
+            executor=InMemoryExecutor(text),
+            publisher=publisher,
+        )
+        finalization = run(_trigger(), ports)
+    finally:
+        sys.set_int_max_str_digits(previous)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "ArtifactError"
     assert finalization.states[-1] is RunState.FINALIZED
     assert RunState.PUBLISHED not in finalization.states
     assert publisher.published == []

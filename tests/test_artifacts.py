@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Final
 
 import pytest
@@ -110,6 +111,23 @@ def test_parse_artifact_wraps_deep_nesting_as_an_artifact_error() -> None:
     # recursion, which must surface as the parser's own error.
     with pytest.raises(ArtifactError):
         parse_artifact("[" * 500_000)
+
+
+def test_parse_artifact_wraps_an_oversized_integer_as_an_artifact_error() -> None:
+    # json.loads converts integers itself, and CPython caps that conversion at a
+    # configurable number of digits. A value above the cap raises a bare ValueError
+    # rather than a JSONDecodeError, yet it fits well within the byte limit, so the
+    # parser must still surface its own error. The cap is pinned so the test does not
+    # depend on the interpreter's configuration.
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        text = '{"version":"1","summary":"s","content":{"a":' + "9" * 4301 + "}}"
+        assert len(text.encode("utf-8")) <= MAX_ARTIFACT_BYTES
+        with pytest.raises(ArtifactError):
+            parse_artifact(text)
+    finally:
+        sys.set_int_max_str_digits(previous)
 
 
 def test_revision_is_the_sha256_of_canonical_json() -> None:
