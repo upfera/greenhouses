@@ -89,13 +89,17 @@ def configure(ports: Ports, item: WorkItem) -> Mapping[str, str]:
 def prepare(ports: Ports, budget: float) -> float:
     """The ``prepared`` step: start the execution budget at the current instant.
 
-    A non-finite budget is rejected before the deadline is formed. ``NaN`` and
-    positive infinity would make the deadline non-finite, so ``clock.now() >=
-    deadline`` would never hold and the poll loop would never spend the budget.
+    The budget must be finite, and so must the deadline it forms: adding two finite
+    floats can overflow to infinity, and a non-finite deadline would make
+    ``clock.now() >= deadline`` never hold, so the poll loop would never spend the
+    budget. ``NaN`` and a non-finite clock reading are rejected the same way.
     """
     if not math.isfinite(budget):
         raise ExecutionError(f"the execution budget must be finite, not {budget!r}")
-    return ports.clock.now() + budget
+    deadline = ports.clock.now() + budget
+    if not math.isfinite(deadline):
+        raise ExecutionError(f"the execution deadline must be finite, not {deadline!r}")
+    return deadline
 
 
 def lease() -> None:

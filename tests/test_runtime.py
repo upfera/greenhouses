@@ -505,6 +505,43 @@ def test_non_finite_budget_is_rejected_before_the_executor_runs(budget: float) -
     assert publisher.published == []
 
 
+def test_overflowing_deadline_is_rejected_before_the_executor_runs() -> None:
+    executor = _NeverFinishingExecutor()
+    publisher = InMemoryPublisher()
+    # Two finite floats near the top of the range sum to infinity, so the deadline
+    # would never be reached and the executor would be polled forever.
+    ports = replace(
+        _wired_ports(),
+        executor=executor,
+        clock=FakeClock(start=1e308),
+        publisher=publisher,
+    )
+    finalization = run(_trigger(), ports, budget=1e308)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "ExecutionError"
+    assert finalization.states[-2] is RunState.CONFIGURED
+    assert executor.stops == 0
+    assert publisher.published == []
+
+
+@pytest.mark.parametrize("reading", [float("inf"), float("nan")])
+def test_non_finite_clock_reading_is_rejected_before_the_executor_runs(reading: float) -> None:
+    executor = _NeverFinishingExecutor()
+    publisher = InMemoryPublisher()
+    ports = replace(
+        _wired_ports(),
+        executor=executor,
+        clock=FakeClock(start=reading),
+        publisher=publisher,
+    )
+    finalization = run(_trigger(), ports)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "ExecutionError"
+    assert finalization.states[-2] is RunState.CONFIGURED
+    assert executor.stops == 0
+    assert publisher.published == []
+
+
 def test_execution_error_is_not_a_domain_error() -> None:
     assert not issubclass(ExecutionError, DomainError)
     assert not issubclass(ArtifactError, DomainError)
