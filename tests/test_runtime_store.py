@@ -11,6 +11,11 @@ its stored finalization without executing again, so a repeated invocation cannot
 repeat the side effect; a key that ended any other way is not cached and may be
 retried. A store that cannot be read leaves that question open, so the run fails
 closed rather than risk publishing twice.
+
+The stored record is the fast path, not the only guard: when the publish succeeds
+but the finalization write is rejected, no record exists for a retry to find. The
+publisher is therefore keyed by the run id and performs the side effect at most
+once per key, so a retry after a rejected finalization write cannot repeat it.
 """
 
 from __future__ import annotations
@@ -108,6 +113,25 @@ def test_rejected_finalization_maps_the_store_error(error: BaseException, outcom
     assert finalization.outcome is outcome
     assert finalization.detail == type(error).__name__
     assert finalization.states[-1] is RunState.FINALIZED
+
+
+def test_a_retry_after_a_rejected_finalization_does_not_repeat_the_side_effect() -> None:
+    # The publish succeeded but the store rejected the finalization, so no record
+    # exists for a retry to find. The retry walks the lifecycle again and calls the
+    # same keyed publisher, which must perform the side effect at most once.
+    publisher = InMemoryPublisher()
+    trigger = scan_trigger(sample_work_item())
+    rejected = replace(
+        _ports(), runs=_RejectingRunStateStore(RuntimeError(_MARKER)), publisher=publisher
+    )
+    first = run(trigger, rejected)
+    assert first.outcome is Outcome.FAILED
+    assert len(publisher.published) == 1
+
+    retried = replace(_ports(), publisher=publisher)
+    second = run(trigger, retried)
+    assert second.outcome is Outcome.PUBLISHED
+    assert len(publisher.published) == 1
 
 
 class _UnreadableRunStateStore:

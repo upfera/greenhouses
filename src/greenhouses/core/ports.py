@@ -31,9 +31,15 @@ class WorkItemSource(Protocol):
 
 
 class Publisher(Protocol):
-    """Performs the side effect under the supervisor's own identity."""
+    """Performs the side effect under the supervisor's own identity.
 
-    def publish(self, item: WorkItem, artifact: ResultArtifact) -> None: ...
+    ``publish`` is keyed by the run id, which is the trigger's idempotency key. An
+    implementation must perform the side effect at most once per run id and treat a
+    repeated call as a no-op, so a retry after a failure that left no stored record
+    cannot repeat it.
+    """
+
+    def publish(self, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None: ...
 
 
 class Executor(Protocol):

@@ -42,6 +42,15 @@ budget is rejected before the deadline is formed — `NaN` and positive infinity
 make the deadline non-finite, so the budget would never be seen as spent and the
 loop would never end — and the run ends `failed` instead.
 
+The side effect is performed at most once per run. The run id, the trigger's
+idempotency key, is what the runtime records in the run-state store, and it is also
+what it passes to `publisher.publish`. A run that already published is returned from
+the store without executing again. When the finalization write is rejected, the
+publish record is missing, so a retry walks the lifecycle again; the publisher is
+keyed by the run id and treats a repeated call as a no-op, so the side effect is not
+repeated. `greenhouses.fakes` implements the port that way, and the contract is part
+of the protocol a real adapter must keep.
+
 ## Consequences
 
 - The core imports only the standard library, so it can be trusted even though the

@@ -59,15 +59,17 @@ def test_in_memory_source_rejects_another_reference() -> None:
 def test_in_memory_publisher_records_publications() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish(_ITEM, artifact)
+    publisher.publish("run", _ITEM, artifact)
     assert publisher.published == [(_ITEM, artifact)]
 
 
-def test_in_memory_publisher_records_every_publication() -> None:
+def test_in_memory_publisher_is_idempotent_per_run_id() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish(_ITEM, artifact)
-    publisher.publish(_ITEM, artifact)
+    publisher.publish("run", _ITEM, artifact)
+    publisher.publish("run", _ITEM, artifact)
+    assert publisher.published == [(_ITEM, artifact)]
+    publisher.publish("other", _ITEM, artifact)
     assert publisher.published == [(_ITEM, artifact), (_ITEM, artifact)]
 
 

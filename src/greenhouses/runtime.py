@@ -16,6 +16,13 @@ key that ended any other way performed no side effect and is not cached, so it c
 be retried. If the store cannot be read, the run cannot know whether the side
 effect already happened, so it fails closed and does not execute.
 
+The published record is the fast path, not the only guard. When the side effect
+succeeds but the finalization write is rejected, no record exists for a retry to
+find, so the retry walks the lifecycle again. The publisher is therefore keyed by
+the run id and performs the side effect at most once per key: a repeated
+``publish`` for a key that already published is a no-op, so the failure window
+cannot duplicate the side effect.
+
 Freshness is checked twice, with the same content-integrity invariant. At
 ``resolved`` the item must carry the reference the trigger named and its revision
 must describe its own content, and a scan trigger must still derive the key it was
@@ -163,9 +170,13 @@ def validate(ports: Ports, trigger: Trigger, item: WorkItem, artifact: ResultArt
     ports.role.validate(item, artifact)
 
 
-def publish(ports: Ports, item: WorkItem, artifact: ResultArtifact) -> None:
-    """The ``published`` step: the publisher performs the side effect."""
-    ports.publisher.publish(item, artifact)
+def publish(ports: Ports, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None:
+    """The ``published`` step: the publisher performs the side effect.
+
+    The run id is the trigger's idempotency key, so a repeated publish for a key
+    that already published is a no-op and the side effect happens at most once.
+    """
+    ports.publisher.publish(run_id, item, artifact)
 
 
 def _advance(states: list[RunState], target: RunState) -> None:
@@ -217,7 +228,7 @@ def _walk(
     _advance(states, RunState.ARTIFACT_PERSISTED)
     validate(ports, trigger, item, artifact)
     _advance(states, RunState.VALIDATED)
-    publish(ports, item, artifact)
+    publish(ports, trigger.key, item, artifact)
     _advance(states, RunState.PUBLISHED)
     return Outcome.PUBLISHED
 

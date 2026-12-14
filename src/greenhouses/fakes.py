@@ -72,12 +72,21 @@ class InMemoryWorkItemSource:
 
 
 class InMemoryPublisher:
-    """Records every publication, in order."""
+    """Records each publication once, deduplicated by run id.
+
+    The run id is the trigger's idempotency key, so a repeated publish for the same
+    key is a no-op: a retry after a store failure that left no record cannot repeat
+    the side effect.
+    """
 
     def __init__(self) -> None:
         self.published: list[tuple[WorkItem, ResultArtifact]] = []
+        self._published_keys: set[str] = set()
 
-    def publish(self, item: WorkItem, artifact: ResultArtifact) -> None:
+    def publish(self, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None:
+        if run_id in self._published_keys:
+            return
+        self._published_keys.add(run_id)
         self.published.append((item, artifact))
 
 

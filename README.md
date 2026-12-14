@@ -40,10 +40,12 @@ python -m greenhouses run
 The run id is the sample trigger's idempotency key, so the summary is
 deterministic. The key is the run's idempotency key in general: before starting,
 the runtime reads the run-state store, and a key that already published returns the
-stored finalization without performing the side effect again, so a retry cannot
-repeat it. The command exits `0` only when the outcome is `published` and exits
-`2` for any argument other than `run`. A real wait belongs to a future executor
-adapter: the polling loop never sleeps.
+stored finalization without performing the side effect again. When the side effect
+succeeds but storing the finalization fails, no record exists for a retry to find,
+so the publisher itself is keyed by the run id and treats a repeated call as a
+no-op: the side effect happens at most once per key. The command exits `0` only
+when the outcome is `published` and exits `2` for any argument other than `run`. A
+real wait belongs to a future executor adapter: the polling loop never sleeps.
 
 ## Setup
 

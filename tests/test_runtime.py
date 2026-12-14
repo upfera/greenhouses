@@ -196,7 +196,7 @@ class _RaisingPublisher:
     def __init__(self, error: BaseException) -> None:
         self._error = error
 
-    def publish(self, item: WorkItem, artifact: ResultArtifact) -> None:
+    def publish(self, run_id: str, item: WorkItem, artifact: ResultArtifact) -> None:
         raise self._error
 
 
