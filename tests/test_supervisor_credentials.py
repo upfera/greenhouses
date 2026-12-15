@@ -25,6 +25,7 @@ from greenhouses.core import (
     SecretValue,
     SupervisorCredential,
     WorkItem,
+    WorkItemRef,
     scan_trigger,
 )
 from greenhouses.fakes import (
@@ -92,6 +93,28 @@ def _supervisor(value: str) -> SupervisorCredential:
         path=_PATH,
         identities={_ROLE: _IDENTITY},
     )
+
+
+class _RaisingSource:
+    """Raises on the work-item read, after the supervisor value is armed."""
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    def read(self, reference: WorkItemRef) -> WorkItem:
+        raise self._error
+
+
+def test_source_failure_redacts_a_detail_equal_to_the_supervisor_value() -> None:
+    # No record is stored for a source failure, but the returned finalization is
+    # run-visible output: a supervisor value that equals the error type name must be
+    # redacted from its detail once the value has armed the redactor.
+    ports = replace(_ports(), source=_RaisingSource(RuntimeError("no such item")))
+    config = RunConfig(supervisor=_supervisor("RuntimeError"))
+    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "***"
+    assert "RuntimeError" not in repr(finalization)
 
 
 @pytest.mark.parametrize("value", ["", _run_id()[:1], "x" * (MIN_SECRET_LENGTH - 1)])

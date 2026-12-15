@@ -20,7 +20,8 @@ value or a short grant ends the run ``denied`` before the redactor is armed with
 
 The runtime never lets an error escape: it maps the error to a terminal outcome,
 records the run and returns the finalization. A failure of the ``resolved`` step
-itself (the work-item source read) leaves no record by design. A run-state store
+itself (the work-item source read) leaves no record by design, but its returned
+detail is redacted like every other. A run-state store
 that rejects the finalization is surfaced the same way: the store error maps to a
 terminal outcome, so the caller never receives ``published`` for a run whose
 record was not stored.
@@ -427,6 +428,23 @@ def _arm_supervisor(redactor: Redactor, config: RunConfig) -> None:
         redactor.arm([config.supervisor.value])
 
 
+def _try_arm_supervisor(redactor: Redactor, config: RunConfig) -> BaseException | None:
+    """Arm the supervisor value, returning the error instead of raising it.
+
+    ``None`` means the redactor carries the value, or the run has no supervisor to
+    arm. A value that cannot be armed is reported rather than raised so the stored
+    fast path still answers for a published key, and so the store-read failure path
+    can arm before it builds a detail: that detail is the store error's type name,
+    which a credential value may equal, and leaving it unredacted would disclose the
+    value through the returned and stored record.
+    """
+    try:
+        _arm_supervisor(redactor, config)
+    except Exception as error:  # noqa: BLE001 - the caller denies the run with it
+        return error
+    return None
+
+
 def run(
     trigger: Trigger,
     ports: Ports,
@@ -446,8 +464,9 @@ def run(
     reuses it to redact the run id it prints, so the summary cannot expose a value
     that happens to equal that identifier; the run id is the one run-visible output
     the runtime itself never formats. The supervisor value is armed once the stored
-    fast path is past, and a value too short to redact safely denies the run before
-    the executor is started instead of corrupting every line the redactor sees.
+    fast path is past, or before a failed fast-path read builds its detail, and a
+    value too short to redact safely denies the run before the executor is started
+    instead of corrupting every line the redactor sees.
     """
     effective = config or RunConfig()
     shared = redactor if redactor is not None else Redactor()
@@ -457,17 +476,24 @@ def run(
     except Exception as error:  # noqa: BLE001 - a store read failure must not escape
         # Without the idempotency read the run cannot know whether the side effect
         # already happened, so it fails closed rather than risk publishing twice.
+        # The store error's type name is run-visible output, so the supervisor value
+        # is armed before that detail is built; a value that cannot be armed denies
+        # the run rather than leave a detail it cannot redact.
+        arm_error = _try_arm_supervisor(shared, effective)
+        if arm_error is not None:
+            return _finalize(run_state, outcome_for(arm_error), type(arm_error).__name__)
         return _finalize(run_state, outcome_for(error), type(error).__name__)
     if stored is not None:
         return stored
-    try:
-        _arm_supervisor(shared, effective)
-    except Exception as error:  # noqa: BLE001 - an invalid credential must not escape
-        return _finalize(run_state, outcome_for(error), type(error).__name__)
+    arm_error = _try_arm_supervisor(shared, effective)
+    if arm_error is not None:
+        return _finalize(run_state, outcome_for(arm_error), type(arm_error).__name__)
     try:
         item = resolve(ports, trigger)
     except Exception as error:  # noqa: BLE001 - a source failure leaves no record
-        return Finalization(Outcome.FAILED, (), type(error).__name__)
+        # No record is stored by design, but the returned detail is run-visible
+        # output like any other and passes through the redactor the value armed.
+        return Finalization(Outcome.FAILED, (), _redacted(run_state.redactor, type(error).__name__))
     run_state.advance_to(RunState.RECEIVED)
     run_state.advance_to(RunState.RESOLVED)
     detail: str | None = None
