@@ -115,14 +115,14 @@ class RoleContract(Protocol):
 class NullSecretStore:
     """A store with no values; resolving anything ends the run denied."""
 
-    def resolve(self, name: str, run_id: str) -> SecretValue:
+    def resolve(self, name: str, _: str) -> SecretValue:
         raise DeniedError(f"no secret store holds the grant {name!r}")
 
 
 class NullLog:
     """A log that discards every line; the default when a run has none wired."""
 
-    def emit(self, line: str) -> None:
+    def emit(self, _: str) -> None:
         return None
 
 

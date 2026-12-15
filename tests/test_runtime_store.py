@@ -31,7 +31,10 @@ from greenhouses.core import (
     LeaseLostError,
     Outcome,
     Ports,
+    RunConfig,
     RunState,
+    SecretValue,
+    SupervisorCredential,
     event_trigger,
     scan_trigger,
 )
@@ -112,6 +115,28 @@ def test_rejected_finalization_maps_the_store_error(error: BaseException, outcom
     finalization = run(scan_trigger(sample_work_item()), ports)
     assert finalization.outcome is outcome
     assert finalization.detail == type(error).__name__
+    assert finalization.states[-1] is RunState.FINALIZED
+
+
+def test_rejected_finalization_redacts_a_detail_equal_to_a_credential_value() -> None:
+    # The store-failure path builds a fresh finalization from the store error's type
+    # name, which is run-visible output like any other: a credential value that equals
+    # it (a supervisor value of ``RuntimeError``) must be redacted before the record
+    # is returned, exactly as on the walk path.
+    store = _RejectingRunStateStore(RuntimeError(_MARKER))
+    config = RunConfig(
+        supervisor=SupervisorCredential(
+            name="supervisor",
+            value=SecretValue("RuntimeError"),
+            path="/run/secrets/supervisor",
+            identities={"echo": "supervisor-bot"},
+        )
+    )
+    ports = replace(_ports(), runs=store)
+    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "***"
+    assert "RuntimeError" not in repr(finalization)
     assert finalization.states[-1] is RunState.FINALIZED
 
 

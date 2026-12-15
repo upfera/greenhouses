@@ -311,20 +311,40 @@ def publish(run: _Run, item: WorkItem, artifact: ResultArtifact) -> None:
     run.ports.publisher.publish(run.trigger.key, run.identity, item, artifact)
 
 
-def _record(ports: Ports, run_id: str, finalization: Finalization) -> Finalization:
+def _redacted(redactor: Redactor, text: str | None) -> str | None:
+    """Redact a run-visible detail string, leaving ``None`` unchanged.
+
+    ``detail`` holds an exception type name, which is run-visible output like any
+    other: a resolved value that happens to equal a type name (a credential value of
+    ``RuntimeError``, say) would otherwise be disclosed through the returned and
+    stored record even though the log line that carries it is redacted. Redacting it
+    here, before the finalization is built, closes that route the same way the grant
+    names and the log lines are closed.
+    """
+    return None if text is None else redactor.redact(text)
+
+
+def _record(
+    ports: Ports, run_id: str, finalization: Finalization, redactor: Redactor
+) -> Finalization:
     """Store the finalization, surfacing a store failure as a ``failed`` finalization.
 
     A store that rejects the finalization has not recorded the run, so the caller
     must not be told the run ended with the outcome that could not be stored: a
     ``published`` would invite a retry that repeats the side effect. The store error
     maps through the same outcome function as every other error, and only its type
-    name is kept, never its message. No store failure escapes the runtime.
+    name is kept, never its message. That type name is run-visible output too, so it
+    is passed through the run's redactor before it is stored. No store failure
+    escapes the runtime.
     """
     try:
         ports.runs.put(run_id, finalization)
     except Exception as error:  # noqa: BLE001 - a store failure must not escape
         return Finalization(
-            outcome_for(error), finalization.states, type(error).__name__, finalization.grants
+            outcome_for(error),
+            finalization.states,
+            _redacted(redactor, type(error).__name__),
+            finalization.grants,
         )
     return finalization
 
@@ -332,15 +352,16 @@ def _record(ports: Ports, run_id: str, finalization: Finalization) -> Finalizati
 def _finalize(run: _Run, outcome: Outcome, detail: str | None) -> Finalization:
     """Advance to ``finalized`` and return the finalization that was recorded.
 
-    The grant names are redacted too: a name is run-visible output, and a name that
-    contains a resolved value would otherwise disclose it through the record and the
-    summary even though the redactor is armed. A name is kept only when it shares no
-    value with the run, so a record still names its grants in the ordinary case.
+    The grant names and the detail are redacted too: both are run-visible output, and
+    either that carries a resolved value would otherwise disclose it through the
+    record and the summary even though the redactor is armed. A name is kept only
+    when it shares no value with the run, so a record still names its grants in the
+    ordinary case.
     """
     run.advance_to(RunState.FINALIZED)
     grants = tuple(run.redactor.redact(name) for name in run.grants)
-    finalization = Finalization(outcome, tuple(run.states), detail, grants)
-    return _record(run.ports, run.trigger.key, finalization)
+    finalization = Finalization(outcome, tuple(run.states), _redacted(run.redactor, detail), grants)
+    return _record(run.ports, run.trigger.key, finalization, run.redactor)
 
 
 def _walk(run: _Run, item: WorkItem) -> Outcome:

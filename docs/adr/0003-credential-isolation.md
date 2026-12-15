@@ -66,7 +66,12 @@ only those values. It matches exact values only: encoded, split or transformed
 forms (base64, URL encoding, substrings, case changes) are out of scope and are not
 detected. A record may name a grant and never contains its value; a grant name that
 carries a resolved value is redacted the same way, so no value reaches run-visible
-output through a name. An execution that echoes a resolved value into the artifact
+output through a name. The recorded `detail` — the failing error's type name — is
+run-visible output too, so it is redacted before the finalization is built, on the
+walk path and on the run-state-store failure path alike: a credential value that
+happens to equal a type name (a supervisor value of `RuntimeError`, say) becomes
+`***` in the returned and stored record, exactly as in the log line that carries it.
+An execution that echoes a resolved value into the artifact
 ends the run `denied` before the artifact is persisted or published, because the
 artifact is the one output that leaves the system.
 

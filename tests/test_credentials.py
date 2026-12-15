@@ -354,6 +354,37 @@ def test_exception_with_a_grant_value_ends_failed_and_the_log_is_redacted() -> N
     assert publisher.published == []
 
 
+def test_detail_equal_to_a_grant_value_is_redacted_in_the_record() -> None:
+    # ``detail`` holds the failing error's type name, run-visible output like any
+    # other: a grant value that happens to equal a type name (a credential value of
+    # ``RuntimeError``) would otherwise be disclosed through the returned and stored
+    # record even though the log line that carries it is redacted. The regression is
+    # the value surviving in ``detail`` while the matching line is already redacted.
+    executor = _RevealingExecutor(sample_artifact_text())
+    runs = InMemoryRunStateStore()
+    log = InMemoryLog()
+    store = InMemorySecretStore({(_GRANT, _run_id()): "RuntimeError"})
+    ports = replace(
+        _granting(_GrantRole(frozenset({_GRANT})), store),
+        executor=executor,
+        runs=runs,
+        log=log,
+    )
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+    )
+    record = runs.get(_run_id())
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "***"
+    assert record is not None
+    assert record.detail == "***"
+    assert "RuntimeError" not in repr(record)
+    assert "RuntimeError" not in repr(finalization)
+    emitted = "\n".join(log.lines)
+    assert "RuntimeError" not in emitted
+    assert "***" in emitted
+
+
 def test_every_stored_record_names_grants_and_no_value() -> None:
     runs = InMemoryRunStateStore()
     ports = replace(

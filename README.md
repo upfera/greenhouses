@@ -88,11 +88,13 @@ includes the run id, so the identifier is passed through the same redactor: a gr
 value that happens to equal the run id is replaced rather than disclosed. A record
 may name a grant and never contains its value; a grant name that carries a resolved
 value is redacted the same way, so no value reaches run-visible output through a
-name. An execution that echoes a resolved value into its artifact ends the run
-`denied` before the artifact is stored, because the artifact is the one output that
-leaves the system. Logging is best-effort: a log sink that raises is swallowed by
-the runtime, so it cannot change a run's outcome or leave a published side effect
-without its record. **Redaction matches exact values only:** it sees only the values
+name. The recorded failing type name is redacted too, on the walk path and the
+run-state-store failure path alike, so a credential value that equals an exception
+type name is replaced there as well. An execution that echoes a resolved value into
+its artifact ends the run `denied` before the artifact is stored, because the
+artifact is the one output that leaves the system. Logging is best-effort: a log
+sink that raises is swallowed by the runtime, so it cannot change a run's outcome or
+leave a published side effect without its record. **Redaction matches exact values only:** it sees only the values
 it was built from and does not detect encoded, split or transformed forms such as
 base64, URL encoding or substrings, and no effort is made to.
 
