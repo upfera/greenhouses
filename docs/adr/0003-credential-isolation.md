@@ -29,6 +29,13 @@ is reachable only through an explicit `reveal()`. A store refuses a value shorte
 than `MIN_SECRET_LENGTH` (8) characters, because a value that short cannot be
 redacted safely.
 
+**One minimum for every value that arms the redactor.** The redactor refuses any
+value shorter than `MIN_SECRET_LENGTH`, whichever credential kind it came from, so
+the minimum is not a rule of the grant path alone. A supervisor value that short
+would replace every occurrence of a common character, or match at every text
+boundary when empty, so the runtime validates it before arming the redactor and
+ends the run `denied` before the executor is started.
+
 **Two credential kinds.** `SupervisorCredential` carries the supervisor's secret
 value, the file path it was read from and the identities it resolves, and its
 `repr` hides both the value and the path. It never reaches an execution-facing

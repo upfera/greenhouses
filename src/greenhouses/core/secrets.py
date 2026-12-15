@@ -4,7 +4,8 @@
 renders as ``***`` through ``str``, ``repr`` and formatting, refuses JSON
 serialization, and exposes the value only through ``reveal``. A store refuses a
 value shorter than ``MIN_SECRET_LENGTH`` characters, because a value that short
-cannot be redacted safely.
+cannot be redacted safely, and a ``Redactor`` refuses one too, whichever kind of
+secret it came from.
 
 An ``ExecutionGrant`` is a named ``SecretValue`` scoped to one run. A
 ``SupervisorCredential`` is the other kind of credential: it lets trusted code
@@ -35,6 +36,23 @@ def checked_secret(value: str) -> SecretValue:
             f"a secret value shorter than {MIN_SECRET_LENGTH} characters cannot be redacted"
         )
     return SecretValue(value)
+
+
+def _redactable(value: SecretValue) -> str:
+    """Return ``value``'s text, denying one too short to redact safely.
+
+    Every value a ``Redactor`` is built or armed with passes through here, so the
+    minimum length covers each kind of secret that arms the same redactor, not only
+    execution grants. A value shorter than ``MIN_SECRET_LENGTH`` would match at a
+    text boundary (the empty value matches every boundary) and corrupt the output,
+    so it is refused rather than used.
+    """
+    text = value.reveal()
+    if len(text) < MIN_SECRET_LENGTH:
+        raise DeniedError(
+            f"a secret value shorter than {MIN_SECRET_LENGTH} characters cannot be redacted"
+        )
+    return text
 
 
 class SecretValue:
@@ -111,17 +129,23 @@ class Redactor:
     are both redacted rather than one surviving as a fragment of the other. Values
     can be added later with ``arm``: the run arms the supervisor value it starts with
     and then each grant value it hands out, so the one redactor the composition root
-    shares sees every value the run resolved.
+    shares sees every value the run resolved. A value too short to redact safely is
+    refused here, so every route into the redactor carries the same minimum length.
     """
 
     __slots__ = ("_values",)
 
     def __init__(self, values: Iterable[SecretValue] = ()) -> None:
-        self._values = tuple({value.reveal() for value in values})
+        self._values: tuple[str, ...] = ()
+        self.arm(values)
 
     def arm(self, values: Iterable[SecretValue]) -> None:
-        """Add ``values`` to the ones this redactor replaces, in place."""
-        self._values = tuple({*self._values, *(value.reveal() for value in values)})
+        """Add ``values`` to the ones this redactor replaces, in place.
+
+        ``_redactable`` runs before the assignment, so a refused value arms nothing
+        and leaves the values already registered in place.
+        """
+        self._values = tuple({*self._values, *(_redactable(value) for value in values)})
 
     def redact(self, text: str) -> str:
         """Return ``text`` with every exact occurrence of a value replaced."""

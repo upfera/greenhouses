@@ -77,7 +77,10 @@ supervisor resolved for the run's role.
 A `SecretValue` renders as `***` through `str`, `repr` and formatting, refuses JSON
 and pickle serialization and exposes its value only through `reveal()`; a store
 refuses a value shorter than eight characters, and the runtime refuses one too, so
-a store that returns a short value cannot corrupt the redactor. One redactor,
+a store that returns a short value cannot corrupt the redactor. The same minimum
+covers the supervisor credential before its value arms the redactor: a value too
+short to redact safely would match inside unrelated output, so an invalid supervisor
+credential ends the run `denied` before the executor is started. One redactor,
 built from the supervisor credential's value and every value handed out in the run,
 replaces each exact occurrence with `***` in the stored record, the run summary, the
 result artifact before it is stored, and every log line the run emits. The summary

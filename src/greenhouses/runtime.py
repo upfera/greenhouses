@@ -14,7 +14,9 @@ secret store and no supervisor credential is reachable from it. A redactor built
 from the supervisor value and every value handed out is applied to every log line
 the run emits, to the grant names in the stored record and the summary, and to the
 result artifact before it is stored, so no resolved value reaches a line, a record,
-a summary or a published artifact; it sees only those values.
+a summary or a published artifact; it sees only those values. A secret value
+shorter than ``MIN_SECRET_LENGTH`` cannot be redacted safely, so a short supervisor
+value or a short grant ends the run ``denied`` before the redactor is armed with it.
 
 The runtime never lets an error escape: it maps the error to a terminal outcome,
 records the run and returns the finalization. A failure of the ``resolved`` step
@@ -391,6 +393,19 @@ def _describe(error: BaseException) -> str:
         return type(error).__name__
 
 
+def _arm_supervisor(redactor: Redactor, config: RunConfig) -> None:
+    """Arm the redactor with the supervisor value, denying one too short to redact.
+
+    The redactor checks a value before registering it: a one-character value would
+    replace every occurrence of that character in every log line and in the summary,
+    and an empty one matches at every text boundary. That is the same check every
+    grant value passes, so the supervisor credential and each execution grant are
+    held to one rule.
+    """
+    if config.supervisor is not None:
+        redactor.arm([config.supervisor.value])
+
+
 def run(
     trigger: Trigger,
     ports: Ports,
@@ -409,12 +424,12 @@ def run(
     with and every grant value it hands out. A composition root passes one in and
     reuses it to redact the run id it prints, so the summary cannot expose a value
     that happens to equal that identifier; the run id is the one run-visible output
-    the runtime itself never formats.
+    the runtime itself never formats. The supervisor value is armed once the stored
+    fast path is past, and a value too short to redact safely denies the run before
+    the executor is started instead of corrupting every line the redactor sees.
     """
     effective = config or RunConfig()
     shared = redactor if redactor is not None else Redactor()
-    if effective.supervisor is not None:
-        shared.arm([effective.supervisor.value])
     run_state = _Run(trigger=trigger, ports=ports, config=effective, budget=budget, redactor=shared)
     try:
         stored = _stored_publish(ports, trigger.key)
@@ -424,6 +439,10 @@ def run(
         return _finalize(run_state, outcome_for(error), type(error).__name__)
     if stored is not None:
         return stored
+    try:
+        _arm_supervisor(shared, effective)
+    except Exception as error:  # noqa: BLE001 - an invalid credential must not escape
+        return _finalize(run_state, outcome_for(error), type(error).__name__)
     try:
         item = resolve(ports, trigger)
     except Exception as error:  # noqa: BLE001 - a source failure leaves no record

@@ -149,3 +149,20 @@ def test_redactor_arm_adds_values_in_place() -> None:
     redactor = Redactor([SecretValue("first-value")])
     redactor.arm([SecretValue("second-value")])
     assert redactor.redact("first-value and second-value") == "*** and ***"
+
+
+@pytest.mark.parametrize("value", ["", _SHORT])
+def test_redactor_refuses_a_value_too_short_to_redact(value: str) -> None:
+    # An empty value matches at every text boundary and a short one matches inside
+    # unrelated text, so a redactor built from either would corrupt every line.
+    with pytest.raises(DeniedError, match=str(MIN_SECRET_LENGTH)):
+        Redactor([SecretValue(value)])
+
+
+@pytest.mark.parametrize("value", ["", _SHORT])
+def test_redactor_arm_refuses_a_short_value_and_keeps_the_values_it_had(value: str) -> None:
+    redactor = Redactor([SecretValue("first-value")])
+    with pytest.raises(DeniedError, match=str(MIN_SECRET_LENGTH)):
+        redactor.arm([SecretValue(value)])
+    assert redactor.redact("first-value") == "***"
+    assert redactor.redact(value) == value
