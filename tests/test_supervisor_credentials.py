@@ -2,8 +2,8 @@
 
 The supervisor value arms the same redactor as every execution grant. A value too
 short to redact safely would match inside unrelated output, so the runtime validates
-it before arming and ends the run ``denied`` before the executor starts. The stored
-fast path is consulted first, so a retry of a published key keeps its record.
+it before arming and ends the run ``denied`` before the executor starts. A published
+replay arms the redactor before returning its record and never publishes again.
 """
 
 from __future__ import annotations
@@ -141,8 +141,8 @@ def test_supervisor_value_too_short_to_redact_denies_without_arming_the_redactor
 
 
 def test_a_short_supervisor_value_does_not_disturb_a_published_run() -> None:
-    # The stored fast path is consulted before the credential is armed, so a retry of
-    # a key that already published keeps its record instead of overwriting it.
+    # A value that cannot arm the redactor still cannot disturb a published key:
+    # the retry returns its record rather than overwriting it or publishing again.
     publisher = InMemoryPublisher()
     runs = InMemoryRunStateStore()
     trigger = scan_trigger(sample_work_item())
@@ -152,4 +152,51 @@ def test_a_short_supervisor_value_does_not_disturb_a_published_run() -> None:
     second = run(trigger, ports, RunConfig(supervisor=_supervisor(_run_id()[:1])))
     assert second == first
     assert runs.get(trigger.key) == first
+    assert len(publisher.published) == 1
+
+
+def test_replay_redacts_a_supervisor_value_matching_a_stored_grant_name() -> None:
+    publisher = InMemoryPublisher()
+    executor = InMemoryExecutor(sample_artifact_text())
+    runs = InMemoryRunStateStore()
+    trigger = scan_trigger(sample_work_item())
+    value = "supervisor-grant-name"
+    secrets = InMemorySecretStore({(value, trigger.key): "unrelated-grant-value"})
+    ports = replace(_ports(), publisher=publisher, executor=executor, runs=runs, secrets=secrets)
+    first = run(trigger, ports, RunConfig(grants=frozenset({value})))
+
+    redactor = Redactor()
+    second = run(
+        trigger,
+        ports,
+        RunConfig(supervisor=_supervisor(value)),
+        redactor=redactor,
+    )
+
+    assert second.outcome is Outcome.PUBLISHED
+    assert second.grants == ("***",)
+    assert value not in repr(second)
+    assert runs.get(trigger.key) == first
+    assert len(executor.requests) == 1
+    assert len(publisher.published) == 1
+
+
+def test_replay_arms_the_summary_redactor_for_the_current_supervisor_value() -> None:
+    publisher = InMemoryPublisher()
+    executor = InMemoryExecutor(sample_artifact_text())
+    trigger = scan_trigger(sample_work_item())
+    ports = replace(_ports(), publisher=publisher, executor=executor)
+    first = run(trigger, ports)
+    redactor = Redactor()
+    second = run(
+        trigger,
+        ports,
+        RunConfig(supervisor=_supervisor(trigger.key)),
+        redactor=redactor,
+    )
+
+    assert second == first
+    assert summarize(second, trigger.key, redactor)["run_id"] == "***"
+    assert trigger.key not in repr(summarize(second, trigger.key, redactor))
+    assert len(executor.requests) == 1
     assert len(publisher.published) == 1

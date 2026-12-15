@@ -33,10 +33,13 @@ outcome and never leaves a published side effect unrecorded.
 
 The trigger key is the run's idempotency key. Before any work, the runtime reads
 the run-state store for that key: a key that already published returns its stored
-finalization without executing again, so a retry cannot repeat the side effect. A
-key that ended any other way performed no side effect and is not cached, so it can
-be retried. If the store cannot be read, the run cannot know whether the side
-effect already happened, so it fails closed and does not execute.
+finalization without executing again, so a retry cannot repeat the side effect. The
+current supervisor value arms the shared redactor before that cached finalization
+is returned, and its detail and grant names are redacted in the returned view
+without rewriting the stored record. A key that ended any other way performed no
+side effect and is not cached, so it can be retried. If the store cannot be read,
+the run cannot know whether the side effect already happened, so it fails closed
+and does not execute.
 
 The published record is the fast path, not the only guard. When the side effect
 succeeds but the finalization write is rejected, no record exists for a retry to
@@ -401,6 +404,16 @@ def _stored_publish(ports: Ports, run_id: str) -> Finalization | None:
     return None
 
 
+def _redacted_stored(finalization: Finalization, redactor: Redactor) -> Finalization:
+    """Return a replay's run-visible view without changing its stored record."""
+    return Finalization(
+        finalization.outcome,
+        finalization.states,
+        _redacted(redactor, finalization.detail),
+        tuple(redactor.redact(name) for name in finalization.grants),
+    )
+
+
 def _describe(error: BaseException) -> str:
     """Return a log-safe ``TypeName: message`` for ``error``, or just the type name.
 
@@ -463,10 +476,11 @@ def run(
     with and every grant value it hands out. A composition root passes one in and
     reuses it to redact the run id it prints, so the summary cannot expose a value
     that happens to equal that identifier; the run id is the one run-visible output
-    the runtime itself never formats. The supervisor value is armed once the stored
-    fast path is past, or before a failed fast-path read builds its detail, and a
-    value too short to redact safely denies the run before the executor is started
-    instead of corrupting every line the redactor sees.
+    the runtime itself never formats. The supervisor value is armed before any
+    stored or newly built finalization is returned, including a published replay,
+    whose returned view is redacted without changing the stored record. A value too
+    short to redact safely denies a new run before the executor is started, but does
+    not disturb a published replay.
     """
     effective = config or RunConfig()
     shared = redactor if redactor is not None else Redactor()
@@ -484,7 +498,8 @@ def run(
             return _finalize(run_state, outcome_for(arm_error), type(arm_error).__name__)
         return _finalize(run_state, outcome_for(error), type(error).__name__)
     if stored is not None:
-        return stored
+        _try_arm_supervisor(shared, effective)
+        return _redacted_stored(stored, shared)
     arm_error = _try_arm_supervisor(shared, effective)
     if arm_error is not None:
         return _finalize(run_state, outcome_for(arm_error), type(arm_error).__name__)

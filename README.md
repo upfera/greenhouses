@@ -85,10 +85,13 @@ built from the supervisor credential's value and every value handed out in the r
 replaces each exact occurrence with `***` in the stored record, the run summary, the
 result artifact before it is stored, and every log line the run emits. The summary
 includes the run id, so the identifier is passed through the same redactor: a grant
-value that happens to equal the run id is replaced rather than disclosed. A record
-may name a grant and never contains its value; a grant name that carries a resolved
-value is redacted the same way, so no value reaches run-visible output through a
-name. The recorded failing type name is redacted too, on the walk path, the
+value that happens to equal the run id is replaced rather than disclosed. A published
+replay arms the current supervisor value before returning its cached finalization:
+the returned detail and grant names, and the caller's run-id summary, pass through
+the same redactor without rewriting the stored record or repeating the side effect.
+A record may name a grant and never contains its value; a grant name that carries a
+resolved value is redacted the same way, so no value reaches run-visible output
+through a name. The recorded failing type name is redacted too, on the walk path, the
 run-state-store write path, the failed run-state-store read and the failed
 work-item source read alike, so a credential value that equals an exception type
 name is replaced there as well. An execution that echoes a resolved value into
