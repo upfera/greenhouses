@@ -75,17 +75,23 @@ and the run ends `denied`, and publication otherwise uses the identity the
 supervisor resolved for the run's role.
 
 A `SecretValue` renders as `***` through `str`, `repr` and formatting, refuses JSON
-serialization and exposes its value only through `reveal()`; a store refuses a
-value shorter than eight characters. One redactor, built from the values handed out
-in the run, replaces each exact occurrence with `***` in the stored record, the run
-summary and every log line the run emits. A record may name a grant and never
-contains its value; a grant name that carries a resolved value is redacted the same
-way, so no value reaches run-visible output through a name. Logging is
-best-effort: a log sink that raises is swallowed by the runtime, so it cannot
-change a run's outcome or leave a published side effect without its record.
-**Redaction matches exact values only:** it sees only the values it was built from
-and does not detect encoded, split or transformed forms such as base64, URL
-encoding or substrings, and no effort is made to.
+and pickle serialization and exposes its value only through `reveal()`; a store
+refuses a value shorter than eight characters, and the runtime refuses one too, so
+a store that returns a short value cannot corrupt the redactor. One redactor,
+built from the supervisor credential's value and every value handed out in the run,
+replaces each exact occurrence with `***` in the stored record, the run summary, the
+result artifact before it is stored, and every log line the run emits. The summary
+includes the run id, so the identifier is passed through the same redactor: a grant
+value that happens to equal the run id is replaced rather than disclosed. A record
+may name a grant and never contains its value; a grant name that carries a resolved
+value is redacted the same way, so no value reaches run-visible output through a
+name. An execution that echoes a resolved value into its artifact ends the run
+`denied` before the artifact is stored, because the artifact is the one output that
+leaves the system. Logging is best-effort: a log sink that raises is swallowed by
+the runtime, so it cannot change a run's outcome or leave a published side effect
+without its record. **Redaction matches exact values only:** it sees only the values
+it was built from and does not detect encoded, split or transformed forms such as
+base64, URL encoding or substrings, and no effort is made to.
 
 ## Setup
 

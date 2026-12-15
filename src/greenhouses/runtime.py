@@ -11,9 +11,10 @@ grants and its required capabilities and may carry a supervisor credential; an
 identity named there, or by the result artifact, ends the run ``denied``. The
 executor receives one ``ExecutionRequest`` and nothing else: no publisher, no
 secret store and no supervisor credential is reachable from it. A redactor built
-from the values handed out is applied to every log line the run emits and to the
-grant names in the stored record and the summary, so no resolved value reaches a
-line, a record or a summary; it sees only those values.
+from the supervisor value and every value handed out is applied to every log line
+the run emits, to the grant names in the stored record and the summary, and to the
+result artifact before it is stored, so no resolved value reaches a line, a record,
+a summary or a published artifact; it sees only those values.
 
 The runtime never lets an error escape: it maps the error to a terminal outcome,
 records the run and returns the finalization. A failure of the ``resolved`` step
@@ -59,6 +60,7 @@ from typing import Final
 
 from greenhouses.core import (
     IDENTITY_KEY,
+    MIN_SECRET_LENGTH,
     ArtifactError,
     DeniedError,
     ExecutionError,
@@ -100,6 +102,7 @@ class _Run:
     states: list[RunState] = field(default_factory=list)
     grants: tuple[str, ...] = ()
     redactor: Redactor = field(default_factory=Redactor)
+    identity: str = ""
 
     def emit(self, line: str) -> None:
         """Emit one log line with the run's redactor applied, best-effort.
@@ -194,7 +197,10 @@ def _resolve_grants(run: _Run) -> dict[str, ExecutionGrant]:
 
     The redactor is armed with each value as it is handed out, not only once every
     grant resolved, so a value the store returned before a later grant fails is still
-    known to the redactor that redacts the run's record, summary and log lines.
+    known to the redactor that redacts the run's record, summary and log lines. A
+    value shorter than ``MIN_SECRET_LENGTH`` is refused here, not only by the store,
+    because a value that short cannot be redacted safely and would corrupt the
+    redactor; it is denied before the grant is delivered or the redactor armed.
     """
     undeclared = run.ports.role.requested_grants() - run.config.grants
     if undeclared:
@@ -205,15 +211,23 @@ def _resolve_grants(run: _Run) -> dict[str, ExecutionGrant]:
             value = run.ports.secrets.resolve(name, run.trigger.key)
         except Exception as error:
             raise DeniedError(f"the grant {name!r} cannot be resolved") from error
+        if len(value.reveal()) < MIN_SECRET_LENGTH:
+            raise DeniedError(f"the grant {name!r} is shorter than {MIN_SECRET_LENGTH} characters")
         grants[name] = ExecutionGrant(name=name, run_id=run.trigger.key, value=value)
-        run.redactor = Redactor(grant.value for grant in grants.values())
+        run.redactor.arm([value])
     return grants
 
 
 def grant(run: _Run, request: ExecutionRequest) -> ExecutionRequest:
-    """The ``granted`` step: check the declaration, resolve the grants, arm the redactor."""
+    """The ``granted`` step: check the declaration, resolve the grants, arm the redactor.
+
+    The publishing identity is resolved here too, from the run's role, so a role the
+    supervisor cannot name a publishing identity for denies the run before the
+    executor is started rather than at publication.
+    """
     _check_configuration(run.ports, run.config)
     run.grants = tuple(sorted(run.config.grants))
+    run.identity = _publishing_identity(run.ports, run.config)
     resolved = _resolve_grants(run)
     return replace(request, grants=resolved)
 
@@ -233,9 +247,17 @@ def execute(ports: Ports, request: ExecutionRequest, deadline: float) -> str:
     raise ExecutionError(f"the executor ended {status.value}")
 
 
-def persist(ports: Ports, run_id: str, text: str) -> ResultArtifact:
-    """The ``artifact-persisted`` step: parse the result and store it."""
+def persist(ports: Ports, run_id: str, text: str, redactor: Redactor) -> ResultArtifact:
+    """The ``artifact-persisted`` step: parse the result, check it, and store it.
+
+    The artifact is the one output that leaves the system, so it is checked against
+    the redactor before it is stored: an execution that echoes a resolved value into
+    the artifact ends the run ``denied`` here, before the artifact is persisted or
+    published, rather than carrying the value out through the store and the publisher.
+    """
     artifact = parse_artifact(text)
+    if redactor.redact(text) != text:
+        raise DeniedError("the result artifact contains a grant value")
     ports.artifacts.put(run_id, artifact)
     stored = ports.artifacts.get(run_id)
     if stored != artifact:
@@ -263,7 +285,13 @@ def validate(run: _Run, item: WorkItem, artifact: ResultArtifact) -> None:
 
 
 def _publishing_identity(ports: Ports, config: RunConfig) -> str:
-    """The identity the supervisor resolved for the run's role, or the role itself."""
+    """The identity the supervisor resolved for the run's role, or the role itself.
+
+    The role-name fallback exists only for the in-memory slice: with no supervisor
+    credential wired there is nothing to resolve an identity from. A real publisher
+    must not inherit it, and the ADR records that it goes when the first real
+    publisher lands.
+    """
     role = ports.role.role()
     if config.supervisor is None:
         return role
@@ -275,10 +303,10 @@ def publish(run: _Run, item: WorkItem, artifact: ResultArtifact) -> None:
 
     The run id is the trigger's idempotency key, so a repeated publish for a key
     that already published is a no-op and the side effect happens at most once. The
-    identity is resolved for the run's role and never chosen by the execution.
+    identity was resolved for the run's role at ``granted`` and is never chosen by
+    the execution.
     """
-    identity = _publishing_identity(run.ports, run.config)
-    run.ports.publisher.publish(run.trigger.key, identity, item, artifact)
+    run.ports.publisher.publish(run.trigger.key, run.identity, item, artifact)
 
 
 def _record(ports: Ports, run_id: str, finalization: Finalization) -> Finalization:
@@ -325,7 +353,7 @@ def _walk(run: _Run, item: WorkItem) -> Outcome:
     run.advance_to(RunState.GRANTED)
     text = execute(run.ports, request, deadline)
     run.advance_to(RunState.EXECUTING)
-    artifact = persist(run.ports, run.trigger.key, text)
+    artifact = persist(run.ports, run.trigger.key, text, run.redactor)
     run.advance_to(RunState.ARTIFACT_PERSISTED)
     validate(run, item, artifact)
     run.advance_to(RunState.VALIDATED)
@@ -349,11 +377,26 @@ def _stored_publish(ports: Ports, run_id: str) -> Finalization | None:
     return None
 
 
+def _describe(error: BaseException) -> str:
+    """Return a log-safe ``TypeName: message`` for ``error``, or just the type name.
+
+    ``emit`` swallows a failing sink, but the message itself is built here, before
+    ``emit`` is called and outside any ``try``. An error whose ``__str__`` raises (or
+    returns a non-string) would otherwise escape ``run`` from the ``except`` handler
+    that exists to keep every error inside the runtime, so formatting it is guarded.
+    """
+    try:
+        return f"{type(error).__name__}: {error}"
+    except Exception:  # noqa: BLE001 - a broken __str__ must not escape the runtime
+        return type(error).__name__
+
+
 def run(
     trigger: Trigger,
     ports: Ports,
     config: RunConfig | None = None,
     budget: float = EXECUTION_BUDGET,
+    redactor: Redactor | None = None,
 ) -> Finalization:
     """Walk ``trigger`` through every state and say how the run ended.
 
@@ -361,8 +404,18 @@ def run(
     idempotency key: a key that already published returns its stored finalization
     without executing again. ``config`` declares the run's grants and required
     capabilities and carries its supervisor credential.
+
+    ``redactor`` is the redactor the run arms with the supervisor value it starts
+    with and every grant value it hands out. A composition root passes one in and
+    reuses it to redact the run id it prints, so the summary cannot expose a value
+    that happens to equal that identifier; the run id is the one run-visible output
+    the runtime itself never formats.
     """
-    run_state = _Run(trigger=trigger, ports=ports, config=config or RunConfig(), budget=budget)
+    effective = config or RunConfig()
+    shared = redactor if redactor is not None else Redactor()
+    if effective.supervisor is not None:
+        shared.arm([effective.supervisor.value])
+    run_state = _Run(trigger=trigger, ports=ports, config=effective, budget=budget, redactor=shared)
     try:
         stored = _stored_publish(ports, trigger.key)
     except Exception as error:  # noqa: BLE001 - a store read failure must not escape
@@ -385,5 +438,5 @@ def run(
     except Exception as error:  # noqa: BLE001 - every escaping error maps to an outcome
         outcome = outcome_for(error)
         detail = type(error).__name__
-        run_state.emit(f"{detail}: {error}")
+        run_state.emit(_describe(error))
     return _finalize(run_state, outcome, detail)

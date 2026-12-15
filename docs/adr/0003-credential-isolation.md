@@ -50,31 +50,40 @@ does not declare each end the run `denied` before the executor is started. There
 is no fallback to fewer permissions, and `denied` is a terminal outcome distinct
 from `failed`.
 
-**Redaction.** One `Redactor` is built from the values handed out in the run and
-replaces each exact occurrence with `***` in the stored record, the run summary
-and every log line the run emits. It sees only those values. It matches exact
-values only: encoded, split or transformed forms (base64, URL encoding,
-substrings, case changes) are out of scope and are not detected. A record may name
-a grant and never contains its value; a grant name that carries a resolved value
-is redacted the same way, so no value reaches run-visible output through a name.
+**Redaction.** One `Redactor` is built from the supervisor credential's value and
+from every grant value the run hands out, and replaces each exact occurrence with
+`***` in the stored record, the run summary, the result artifact before it is
+stored, and every log line the run emits. The supervisor value is included because
+the publisher is the code that holds it and an error it raises may echo it. It sees
+only those values. It matches exact values only: encoded, split or transformed
+forms (base64, URL encoding, substrings, case changes) are out of scope and are not
+detected. A record may name a grant and never contains its value; a grant name that
+carries a resolved value is redacted the same way, so no value reaches run-visible
+output through a name. An execution that echoes a resolved value into the artifact
+ends the run `denied` before the artifact is persisted or published, because the
+artifact is the one output that leaves the system.
 
 **One identity per role.** The supervisor resolves the publishing identity from the
-run's role; with no supervisor credential the identity is the role name. Neither a
-result artifact nor the run's configuration may name an identity — a configuration
-that sets one, or an artifact whose content carries the reserved key `identity`, is
-rejected and the run ends `denied`. Publication otherwise uses the identity the
-supervisor resolved for the role.
+run's role, in the `granted` step, so a role without an identity denies the run
+before the executor is started. With no supervisor credential the identity is the
+role name; that fallback exists only for the in-memory slice and goes when the
+first real publisher lands. Neither a result artifact nor the run's configuration
+may name an identity — a configuration that sets one, or an artifact whose content
+carries the reserved key `identity`, is rejected and the run ends `denied`.
+Publication otherwise uses the identity the supervisor resolved for the role.
 
 ## Consequences
 
 - The credential boundary is expressed once, in the core domain types and the
   lifecycle, so a real adapter inherits it instead of implementing it.
 - An execution cannot reach a supervisor secret or choose a publishing identity
-  through the request, and a leak in a log line is redacted before it is emitted.
-- A store enforces the minimum length, so a short value cannot exist long enough to
-  be redacted unsafely.
-- Redaction is exact-value only and deliberately cannot detect encoded or
-  transformed values; a reviewer must not request such detection, and such
-  findings belong in Follow-ups.
+  through the request, and a leak in a log line, a record, a summary or a stored
+  artifact is redacted or denied before it leaves.
+- Both the store and the runtime enforce the minimum length, so a short value
+  cannot exist long enough to be redacted unsafely even if a store returns one.
+- Detecting encoded or transformed forms is out of scope; it would need a
+  different mechanism and is tracked as a follow-up.
+- The role-name fallback for a missing supervisor credential exists only for the
+  in-memory slice and must be removed when the first real publisher lands.
 - Adding a real secret store or publisher is a port implementation, not a change
   to the lifecycle.

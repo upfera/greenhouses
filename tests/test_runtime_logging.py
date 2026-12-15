@@ -25,6 +25,7 @@ from greenhouses.fakes import (
     FakeClock,
     InMemoryArtifactStore,
     InMemoryExecutor,
+    InMemoryLog,
     InMemoryPublisher,
     InMemoryRunStateStore,
     InMemoryWorkItemSource,
@@ -67,6 +68,20 @@ class _FailingExecutor:
         raise AssertionError("the executor never started")
 
 
+class _UnstringableError(Exception):
+    """An error whose ``__str__`` raises, as a hostile port might produce."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("no string form")
+
+
+class _UnstringableExecutor(_FailingExecutor):
+    """Fails on start with an error that cannot be formatted."""
+
+    def start(self, request: ExecutionRequest) -> str:
+        raise _UnstringableError
+
+
 def _ports() -> Ports:
     return Ports(
         source=InMemoryWorkItemSource(sample_work_item()),
@@ -81,8 +96,6 @@ def _ports() -> Ports:
 
 def test_a_run_without_a_log_wired_still_publishes() -> None:
     # The missing sink is the discarding default; it must not change the outcome.
-    log = _RaisingLog(RuntimeError("unused"))
-    assert log.calls == 0
     finalization = run(scan_trigger(sample_work_item()), _ports())
     assert finalization.outcome is Outcome.PUBLISHED
     assert finalization.states == tuple(RunState)
@@ -133,3 +146,20 @@ def test_a_throwing_log_sink_is_not_asked_again_for_an_already_published_run() -
     assert first.outcome is Outcome.PUBLISHED
     assert second == first
     assert log.calls == 1
+
+
+def test_an_error_whose_str_raises_does_not_escape_the_runtime() -> None:
+    # The failure line is built from the error inside the ``except`` handler, before
+    # ``emit`` is called and outside any ``try``. Formatting an error whose ``__str__``
+    # raises there would escape ``run`` before the run is recorded, so it is guarded
+    # and only the type name reaches the log.
+    runs = InMemoryRunStateStore()
+    log = InMemoryLog()
+    ports = replace(_ports(), executor=_UnstringableExecutor(), runs=runs, log=log)
+    trigger = scan_trigger(sample_work_item())
+    finalization = run(trigger, ports)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "_UnstringableError"
+    assert finalization.states[-1] is RunState.FINALIZED
+    assert runs.get(trigger.key) == finalization
+    assert log.lines == ["_UnstringableError"]

@@ -21,6 +21,8 @@ from greenhouses.core import (
     Executor,
     Outcome,
     Ports,
+    Redactor,
+    ResultArtifact,
     RunConfig,
     RunState,
     SecretValue,
@@ -93,6 +95,23 @@ class _RevealingExecutor(InMemoryExecutor):
         self.requests.append(request)
         value = next(iter(request.grants.values())).value.reveal()
         raise RuntimeError(f"the execution leaked {value}")
+
+
+class _ShortValueStore:
+    """Returns a short ``SecretValue`` directly, bypassing the checked-store helper."""
+
+    def resolve(self, name: str, run_id: str) -> SecretValue:
+        return SecretValue(_SHORT_VALUE)
+
+
+class _LeakingPublisher:
+    """Fails with an error whose message contains a value the run must redact."""
+
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def publish(self, run_id: str, identity: str, item: WorkItem, artifact: ResultArtifact) -> None:
+        raise RuntimeError(f"the publisher leaked {self._value}")
 
 
 def _ports() -> Ports:
@@ -290,8 +309,9 @@ def test_publication_defaults_to_the_role_name_without_a_supervisor() -> None:
 
 
 def test_supervisor_without_an_identity_for_the_role_denies() -> None:
+    executor = InMemoryExecutor(sample_artifact_text())
     publisher = InMemoryPublisher()
-    ports = replace(_ports(), publisher=publisher)
+    ports = replace(_ports(), executor=executor, publisher=publisher)
     config = RunConfig(
         supervisor=SupervisorCredential(
             name="supervisor",
@@ -302,6 +322,8 @@ def test_supervisor_without_an_identity_for_the_role_denies() -> None:
     finalization = run(scan_trigger(sample_work_item()), ports, config)
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
+    assert finalization.states[-2] is RunState.LEASED
+    assert executor.requests == []
     assert publisher.published == []
 
 
@@ -432,3 +454,99 @@ def test_value_handed_out_before_a_failing_grant_is_redacted() -> None:
     emitted = "\n".join(log.lines)
     assert _PARTIAL_SECOND not in emitted
     assert "***" in emitted
+
+
+def test_run_summary_redacts_an_identifier_that_equals_a_grant_value() -> None:
+    # The trigger key is a 64-character digest, above the minimum length, so a store
+    # may return it as a grant value. The summary must redact the identifier it prints
+    # rather than disclose that value through the run_id field.
+    redactor = Redactor()
+    store = InMemorySecretStore({(_GRANT, _run_id()): _run_id()})
+    ports = _granting(_GrantRole(frozenset({_GRANT})), store)
+    finalization = run(
+        scan_trigger(sample_work_item()),
+        ports,
+        RunConfig(grants=frozenset({_GRANT})),
+        redactor=redactor,
+    )
+    assert finalization.outcome is Outcome.PUBLISHED
+    text = json.dumps(summarize(finalization, _run_id(), redactor), sort_keys=True)
+    assert _run_id() not in text
+    assert json.loads(text)["run_id"] == "***"
+
+
+def test_runtime_refuses_a_short_value_from_any_store() -> None:
+    # The minimum length is a runtime rule, not only the in-memory store's: a store
+    # that returns a short SecretValue directly must still deny before the grant is
+    # delivered and before the redactor is armed with a value it cannot redact safely.
+    executor = InMemoryExecutor(sample_artifact_text())
+    publisher = InMemoryPublisher()
+    ports = replace(
+        _ports(),
+        role=_GrantRole(frozenset({_GRANT})),
+        secrets=_ShortValueStore(),
+        executor=executor,
+        publisher=publisher,
+    )
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+    )
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert executor.requests == []
+    assert publisher.published == []
+
+
+def test_supervisor_value_in_a_publisher_error_is_redacted() -> None:
+    # The publisher is the code that holds the supervisor credential, so an error it
+    # raises may echo the supervisor value; the run's redactor is armed with that value
+    # so the failure log line and the record stay clean.
+    runs = InMemoryRunStateStore()
+    log = InMemoryLog()
+    ports = replace(
+        _ports(),
+        publisher=_LeakingPublisher(_SUPERVISOR_VALUE),
+        runs=runs,
+        log=log,
+    )
+    config = RunConfig(
+        supervisor=SupervisorCredential(
+            name="supervisor",
+            value=SecretValue(_SUPERVISOR_VALUE),
+            path=_SUPERVISOR_PATH,
+            identities={_ROLE: _IDENTITY},
+        )
+    )
+    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "RuntimeError"
+    record = runs.get(_run_id())
+    assert record is not None
+    assert _SUPERVISOR_VALUE not in repr(record)
+    emitted = "\n".join(log.lines)
+    assert _SUPERVISOR_VALUE not in emitted
+    assert "***" in emitted
+
+
+def test_artifact_echoing_a_grant_value_denies_and_publishes_nothing() -> None:
+    # The artifact is the one output that leaves the system, so an execution that
+    # echoes a resolved value into it is denied before the artifact is stored.
+    runs = InMemoryRunStateStore()
+    publisher = InMemoryPublisher()
+    artifacts = InMemoryArtifactStore()
+    text = json.dumps({"version": "1", "summary": "s", "content": {"leak": _GRANT_VALUE}})
+    ports = replace(
+        _granting(_GrantRole(frozenset({_GRANT}))),
+        executor=InMemoryExecutor(text),
+        publisher=publisher,
+        artifacts=artifacts,
+        runs=runs,
+    )
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+    )
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert publisher.published == []
+    assert artifacts.get(_run_id()) is None
+    assert runs.get(_run_id()) == finalization

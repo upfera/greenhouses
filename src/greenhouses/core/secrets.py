@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, NoReturn
 
 from .errors import DeniedError
 
@@ -41,8 +41,9 @@ class SecretValue:
     """A value resolved from a store, rendered as ``***`` wherever it is shown.
 
     The value is reachable only through ``reveal``. ``str``, ``repr`` and every
-    format call render ``***``, and ``json.dumps`` refuses the type because it
-    has no ``__dict__`` and no encoding hook.
+    format call render ``***``, ``json.dumps`` refuses the type because it has no
+    ``__dict__`` and no encoding hook, and ``pickle`` is refused outright: a default
+    pickle would embed the raw value in its bytes.
     """
 
     __slots__ = ("_value",)
@@ -62,6 +63,9 @@ class SecretValue:
 
     def __format__(self, _: str) -> str:
         return REDACTED
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("a SecretValue cannot be pickled")
 
 
 @dataclass(frozen=True)
@@ -104,13 +108,20 @@ class Redactor:
     It sees only the values it is built from. Encoded, split or transformed forms
     of a value are out of scope; only an exact occurrence is replaced. Matches are
     found against the original text and applied in one pass, so values that overlap
-    are both redacted rather than one surviving as a fragment of the other.
+    are both redacted rather than one surviving as a fragment of the other. Values
+    can be added later with ``arm``: the run arms the supervisor value it starts with
+    and then each grant value it hands out, so the one redactor the composition root
+    shares sees every value the run resolved.
     """
 
     __slots__ = ("_values",)
 
     def __init__(self, values: Iterable[SecretValue] = ()) -> None:
         self._values = tuple({value.reveal() for value in values})
+
+    def arm(self, values: Iterable[SecretValue]) -> None:
+        """Add ``values`` to the ones this redactor replaces, in place."""
+        self._values = tuple({*self._values, *(value.reveal() for value in values)})
 
     def redact(self, text: str) -> str:
         """Return ``text`` with every exact occurrence of a value replaced."""

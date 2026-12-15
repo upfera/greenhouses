@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pickle
 from typing import Final
 
 import pytest
@@ -41,6 +42,13 @@ def test_secret_value_refuses_json_serialization() -> None:
         json.dumps(value)
     with pytest.raises(TypeError):
         json.dumps({"value": value})
+
+
+def test_secret_value_refuses_pickle() -> None:
+    # A default pickle of a slotted class embeds the raw value in its bytes, so the
+    # next serializer a cache, a queue or a logger reaches for is refused too.
+    with pytest.raises(TypeError, match="cannot be pickled"):
+        pickle.dumps(SecretValue(_VALUE))
 
 
 def test_checked_secret_accepts_a_long_enough_value() -> None:
@@ -135,3 +143,9 @@ def test_redactor_sees_only_the_values_it_was_built_from() -> None:
     redactor = Redactor([SecretValue(_VALUE)])
     assert _VALUE not in repr(redactor)
     assert redactor.redact("something else") == "something else"
+
+
+def test_redactor_arm_adds_values_in_place() -> None:
+    redactor = Redactor([SecretValue("first-value")])
+    redactor.arm([SecretValue("second-value")])
+    assert redactor.redact("first-value and second-value") == "*** and ***"
