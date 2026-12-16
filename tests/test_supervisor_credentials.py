@@ -146,7 +146,7 @@ def test_supervisor_material_in_request_denies_before_execution(
     )
     supervisor = replace(_supervisor(_VALUE), path=_PATH if needle == _VALUE else needle)
 
-    finalization = run(trigger, ports, RunConfig(supervisor=supervisor))
+    finalization = run(trigger, ports, config=RunConfig(supervisor=supervisor))
 
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
@@ -163,7 +163,9 @@ def test_safe_request_with_supervisor_still_executes(path: str) -> None:
     ports = replace(_ports(), executor=executor)
     supervisor = replace(_supervisor(_VALUE), path=path)
 
-    finalization = run(scan_trigger(sample_work_item()), ports, RunConfig(supervisor=supervisor))
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, config=RunConfig(supervisor=supervisor)
+    )
 
     assert finalization.outcome is Outcome.PUBLISHED
     assert executor.requests == [ExecutionRequest(dict(sample_work_item().content), "", {}, ())]
@@ -184,7 +186,9 @@ def test_supervisor_material_in_resolved_grant_denies_before_execution(field: st
         secrets=InMemorySecretStore({(name, trigger.key): value}),
     )
 
-    finalization = run(trigger, ports, RunConfig(grants=frozenset({name}), supervisor=supervisor))
+    finalization = run(
+        trigger, ports, config=RunConfig(grants=frozenset({name}), supervisor=supervisor)
+    )
 
     assert finalization.outcome is Outcome.DENIED
     assert executor.requests == []
@@ -225,7 +229,9 @@ def test_mutable_request_mappings_are_copied_before_isolation_check(field: str) 
     )
 
     finalization = run(
-        trigger, ports, RunConfig(grants=frozenset({"token"}), supervisor=_supervisor(_VALUE))
+        trigger,
+        ports,
+        config=RunConfig(grants=frozenset({"token"}), supervisor=_supervisor(_VALUE)),
     )
 
     assert finalization.outcome is Outcome.DENIED
@@ -248,7 +254,7 @@ def test_source_failure_redacts_a_detail_equal_to_the_supervisor_value() -> None
     # redacted from its detail once the value has armed the redactor.
     ports = replace(_ports(), source=_RaisingSource(RuntimeError("no such item")))
     config = RunConfig(supervisor=_supervisor("RuntimeError"))
-    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    finalization = run(scan_trigger(sample_work_item()), ports, config=config)
     assert finalization.outcome is Outcome.FAILED
     assert finalization.detail == "***"
     assert "RuntimeError" not in repr(finalization)
@@ -267,7 +273,7 @@ def test_supervisor_value_too_short_to_redact_denies_without_arming_the_redactor
     redactor = Redactor()
     ports = replace(_ports(), executor=executor, publisher=publisher, runs=runs, log=log)
     config = RunConfig(supervisor=_supervisor(value))
-    finalization = run(scan_trigger(sample_work_item()), ports, config, redactor=redactor)
+    finalization = run(scan_trigger(sample_work_item()), ports, config=config, redactor=redactor)
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
     assert executor.requests == []
@@ -290,14 +296,14 @@ def test_replay_denies_an_unarmable_supervisor_without_touching_the_published_ru
     ports = replace(
         _ports(), publisher=publisher, executor=executor, runs=runs, secrets=secrets, log=log
     )
-    first = run(trigger, ports, RunConfig(grants=frozenset({"secret"})))
+    first = run(trigger, ports, config=RunConfig(grants=frozenset({"secret"})))
     assert first.outcome is Outcome.PUBLISHED
     assert first.grants == ("secret",)
     original_lines = tuple(log.lines)
 
     config = RunConfig(supervisor=_supervisor(value))
     for _ in range(2):
-        denied = run(trigger, ports, config)
+        denied = run(trigger, ports, config=config)
         assert denied == Finalization(Outcome.DENIED, ())
         assert runs.get(trigger.key) is first
 
@@ -315,13 +321,13 @@ def test_replay_redacts_a_supervisor_value_matching_a_stored_grant_name() -> Non
     value = "supervisor-grant-name"
     secrets = InMemorySecretStore({(value, trigger.key): "unrelated-grant-value"})
     ports = replace(_ports(), publisher=publisher, executor=executor, runs=runs, secrets=secrets)
-    first = run(trigger, ports, RunConfig(grants=frozenset({value})))
+    first = run(trigger, ports, config=RunConfig(grants=frozenset({value})))
 
     redactor = Redactor()
     second = run(
         trigger,
         ports,
-        RunConfig(supervisor=_supervisor(value)),
+        config=RunConfig(supervisor=_supervisor(value)),
         redactor=redactor,
     )
 
@@ -343,7 +349,7 @@ def test_replay_arms_the_summary_redactor_for_the_current_supervisor_value() -> 
     second = run(
         trigger,
         ports,
-        RunConfig(supervisor=_supervisor(trigger.key)),
+        config=RunConfig(supervisor=_supervisor(trigger.key)),
         redactor=redactor,
     )
 

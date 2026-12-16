@@ -133,7 +133,7 @@ def test_rejected_finalization_redacts_a_detail_equal_to_a_credential_value() ->
         )
     )
     ports = replace(_ports(), runs=store)
-    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    finalization = run(scan_trigger(sample_work_item()), ports, config=config)
     assert finalization.outcome is Outcome.FAILED
     assert finalization.detail == "***"
     assert "RuntimeError" not in repr(finalization)
@@ -232,7 +232,7 @@ def test_a_store_read_failure_redacts_a_detail_equal_to_the_supervisor_value() -
     trigger = scan_trigger(sample_work_item())
     config = RunConfig(supervisor=_supervisor("RuntimeError"))
     ports = replace(_ports(), runs=store)
-    finalization = run(trigger, ports, config)
+    finalization = run(trigger, ports, config=config)
     assert finalization.outcome is Outcome.FAILED
     assert finalization.detail == "***"
     assert "RuntimeError" not in repr(finalization)
@@ -249,7 +249,7 @@ def test_a_store_read_failure_with_an_unarmable_supervisor_value_denies() -> Non
     trigger = scan_trigger(sample_work_item())
     config = RunConfig(supervisor=_supervisor("short"))
     ports = replace(_ports(), runs=store)
-    finalization = run(trigger, ports, config)
+    finalization = run(trigger, ports, config=config)
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
     assert store.records[trigger.key] == finalization

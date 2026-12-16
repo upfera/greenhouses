@@ -517,18 +517,24 @@ def test_spent_budget_stops_the_executor_once_without_sleeping() -> None:
     assert finalization.states[-2] is RunState.GRANTED
 
 
-def test_success_after_the_budget_is_spent_ends_failed() -> None:
+@pytest.mark.parametrize("budget", [0.0, 1.0, 2.0])
+def test_positional_budget_applies_even_when_the_executor_reports_success(budget: float) -> None:
     executor = _SuccessOnFirstPollExecutor()
     publisher = InMemoryPublisher()
     clock = FakeClock(start=0.0, step=1.0)
     ports = replace(_wired_ports(), executor=executor, clock=clock, publisher=publisher)
-    finalization = run(_trigger(), ports, budget=1.0)
-    assert executor.stops == 1
-    assert finalization.outcome is Outcome.FAILED
-    assert finalization.detail == "ExecutionError"
-    assert finalization.states[-2] is RunState.GRANTED
-    assert RunState.PUBLISHED not in finalization.states
-    assert publisher.published == []
+    finalization = run(_trigger(), ports, budget)
+    if budget > 1.0:
+        assert finalization.outcome is Outcome.PUBLISHED
+        assert executor.stops == 0
+        assert len(publisher.published) == 1
+    else:
+        assert finalization.outcome is Outcome.FAILED
+        assert finalization.detail == "ExecutionError"
+        assert finalization.states[-2] is RunState.GRANTED
+        assert RunState.PUBLISHED not in finalization.states
+        assert executor.stops == 1
+        assert publisher.published == []
 
 
 def test_budget_is_one_named_constant() -> None:

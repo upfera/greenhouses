@@ -488,16 +488,18 @@ def _try_arm_supervisor(redactor: Redactor, config: RunConfig) -> BaseException 
 def run(
     trigger: Trigger,
     ports: Ports,
-    config: RunConfig | None = None,
     budget: float = EXECUTION_BUDGET,
+    *,
+    config: RunConfig | None = None,
     redactor: Redactor | None = None,
 ) -> Finalization:
     """Walk ``trigger`` through every state and say how the run ended.
 
     The trigger key is the run id the finalization is recorded under, and its
     idempotency key: a key that already published never executes again.
-    ``config`` declares the run's grants and required capabilities and carries its
-    supervisor credential.
+    The third positional argument is the execution ``budget`` in seconds.
+    The keyword-only ``config`` declares the run's grants and required capabilities
+    and carries its supervisor credential.
 
     ``redactor`` is the redactor the run arms with the supervisor value it starts
     with and every grant value it hands out. A composition root passes one in and

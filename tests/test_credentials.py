@@ -148,7 +148,7 @@ def test_declared_grant_reaches_the_execution_only_for_its_run() -> None:
     executor = InMemoryExecutor(sample_artifact_text())
     ports = replace(_granting(_GrantRole(frozenset({_GRANT}))), executor=executor)
     config = RunConfig(grants=frozenset({_GRANT}))
-    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    finalization = run(scan_trigger(sample_work_item()), ports, config=config)
     assert finalization.outcome is Outcome.PUBLISHED
     assert finalization.grants == (_GRANT,)
     request = executor.requests[0]
@@ -168,7 +168,7 @@ def test_request_does_not_carry_the_supervisor_credential() -> None:
             identities={_ROLE: _IDENTITY},
         )
     )
-    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    finalization = run(scan_trigger(sample_work_item()), ports, config=config)
     assert finalization.outcome is Outcome.PUBLISHED
     assert config.supervisor is not None
     assert config.supervisor.value.reveal() == _SUPERVISOR_VALUE
@@ -205,7 +205,7 @@ def test_undeclared_grant_denies_without_starting_the_executor() -> None:
         publisher=publisher,
         runs=runs,
     )
-    finalization = run(scan_trigger(sample_work_item()), ports, RunConfig())
+    finalization = run(scan_trigger(sample_work_item()), ports, config=RunConfig())
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
     assert executor.requests == []
@@ -222,7 +222,7 @@ def test_unresolvable_grant_denies_without_starting_the_executor() -> None:
         publisher=publisher,
     )
     finalization = run(
-        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+        scan_trigger(sample_work_item()), ports, config=RunConfig(grants=frozenset({_GRANT}))
     )
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
@@ -241,7 +241,7 @@ def test_grant_too_short_to_redact_denies_without_starting_the_executor() -> Non
         publisher=publisher,
     )
     finalization = run(
-        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+        scan_trigger(sample_work_item()), ports, config=RunConfig(grants=frozenset({_GRANT}))
     )
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
@@ -254,7 +254,7 @@ def test_unsupported_capability_denies_without_starting_the_executor() -> None:
     publisher = InMemoryPublisher()
     ports = replace(_ports(), executor=executor, publisher=publisher)
     finalization = run(
-        scan_trigger(sample_work_item()), ports, RunConfig(capabilities=frozenset({"shell"}))
+        scan_trigger(sample_work_item()), ports, config=RunConfig(capabilities=frozenset({"shell"}))
     )
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
@@ -266,7 +266,9 @@ def test_configuration_naming_an_identity_denies_without_starting_the_executor()
     executor = InMemoryExecutor(sample_artifact_text())
     publisher = InMemoryPublisher()
     ports = replace(_ports(), executor=executor, publisher=publisher)
-    finalization = run(scan_trigger(sample_work_item()), ports, RunConfig(identity=_IDENTITY))
+    finalization = run(
+        scan_trigger(sample_work_item()), ports, config=RunConfig(identity=_IDENTITY)
+    )
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
     assert executor.requests == []
@@ -295,7 +297,7 @@ def test_publication_uses_the_identity_resolved_for_the_role() -> None:
             identities={_ROLE: _IDENTITY},
         )
     )
-    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    finalization = run(scan_trigger(sample_work_item()), ports, config=config)
     assert finalization.outcome is Outcome.PUBLISHED
     assert publisher.identities == [_IDENTITY]
 
@@ -319,7 +321,7 @@ def test_supervisor_without_an_identity_for_the_role_denies() -> None:
             path=_SUPERVISOR_PATH,
         )
     )
-    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    finalization = run(scan_trigger(sample_work_item()), ports, config=config)
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
     assert finalization.states[-2] is RunState.LEASED
@@ -340,7 +342,7 @@ def test_exception_with_a_grant_value_ends_failed_and_the_log_is_redacted() -> N
         log=log,
     )
     finalization = run(
-        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+        scan_trigger(sample_work_item()), ports, config=RunConfig(grants=frozenset({_GRANT}))
     )
     record = runs.get(_run_id())
     assert finalization.outcome is Outcome.FAILED
@@ -371,7 +373,7 @@ def test_detail_equal_to_a_grant_value_is_redacted_in_the_record() -> None:
         log=log,
     )
     finalization = run(
-        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+        scan_trigger(sample_work_item()), ports, config=RunConfig(grants=frozenset({_GRANT}))
     )
     record = runs.get(_run_id())
     assert finalization.outcome is Outcome.FAILED
@@ -391,7 +393,7 @@ def test_every_stored_record_names_grants_and_no_value() -> None:
         _granting(_GrantRole(frozenset({_GRANT}))),
         runs=runs,
     )
-    run(scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT})))
+    run(scan_trigger(sample_work_item()), ports, config=RunConfig(grants=frozenset({_GRANT})))
     record = runs.get(_run_id())
     assert record is not None
     document = {
@@ -409,7 +411,7 @@ def test_every_stored_record_names_grants_and_no_value() -> None:
 def test_run_summary_names_grants_and_no_value() -> None:
     ports = _granting(_GrantRole(frozenset({_GRANT})))
     finalization = run(
-        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+        scan_trigger(sample_work_item()), ports, config=RunConfig(grants=frozenset({_GRANT}))
     )
     text = json.dumps(summarize(finalization, _run_id()), sort_keys=True)
     parsed = json.loads(text)
@@ -425,7 +427,9 @@ def test_grant_name_equal_to_its_own_value_is_redacted_everywhere() -> None:
         runs=runs,
     )
     finalization = run(
-        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_NAME_AS_VALUE}))
+        scan_trigger(sample_work_item()),
+        ports,
+        config=RunConfig(grants=frozenset({_NAME_AS_VALUE})),
     )
     assert finalization.outcome is Outcome.PUBLISHED
     assert finalization.grants == ("***",)
@@ -449,7 +453,7 @@ def test_grant_name_equal_to_another_grants_value_is_redacted() -> None:
     finalization = run(
         scan_trigger(sample_work_item()),
         ports,
-        RunConfig(grants=frozenset({_CROSS_NAME, _CROSS_VALUE_NAME})),
+        config=RunConfig(grants=frozenset({_CROSS_NAME, _CROSS_VALUE_NAME})),
     )
     assert finalization.outcome is Outcome.PUBLISHED
     assert finalization.grants == (_CROSS_NAME, "***")
@@ -474,7 +478,7 @@ def test_value_handed_out_before_a_failing_grant_is_redacted() -> None:
     finalization = run(
         scan_trigger(sample_work_item()),
         ports,
-        RunConfig(grants=frozenset({_PARTIAL_FIRST, _PARTIAL_SECOND})),
+        config=RunConfig(grants=frozenset({_PARTIAL_FIRST, _PARTIAL_SECOND})),
     )
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
@@ -497,7 +501,7 @@ def test_run_summary_redacts_an_identifier_that_equals_a_grant_value() -> None:
     finalization = run(
         scan_trigger(sample_work_item()),
         ports,
-        RunConfig(grants=frozenset({_GRANT})),
+        config=RunConfig(grants=frozenset({_GRANT})),
         redactor=redactor,
     )
     assert finalization.outcome is Outcome.PUBLISHED
@@ -520,7 +524,7 @@ def test_runtime_refuses_a_short_value_from_any_store() -> None:
         publisher=publisher,
     )
     finalization = run(
-        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+        scan_trigger(sample_work_item()), ports, config=RunConfig(grants=frozenset({_GRANT}))
     )
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
@@ -548,7 +552,7 @@ def test_supervisor_value_in_a_publisher_error_is_redacted() -> None:
             identities={_ROLE: _IDENTITY},
         )
     )
-    finalization = run(scan_trigger(sample_work_item()), ports, config)
+    finalization = run(scan_trigger(sample_work_item()), ports, config=config)
     assert finalization.outcome is Outcome.FAILED
     assert finalization.detail == "RuntimeError"
     record = runs.get(_run_id())
@@ -574,7 +578,7 @@ def test_artifact_echoing_a_grant_value_denies_and_publishes_nothing() -> None:
         runs=runs,
     )
     finalization = run(
-        scan_trigger(sample_work_item()), ports, RunConfig(grants=frozenset({_GRANT}))
+        scan_trigger(sample_work_item()), ports, config=RunConfig(grants=frozenset({_GRANT}))
     )
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
