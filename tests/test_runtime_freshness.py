@@ -10,10 +10,10 @@ an unchanged revision field cannot slip through.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import replace
 
 from greenhouses.core import (
+    ExecutionRequest,
     ExecutorStatus,
     Outcome,
     Ports,
@@ -76,7 +76,10 @@ class _ChangingSource:
 class _FailedExecutor:
     """Reports a failed execution on its first poll."""
 
-    def start(self, request: Mapping[str, str]) -> str:
+    def capabilities(self) -> frozenset[str]:
+        return frozenset()
+
+    def start(self, request: ExecutionRequest) -> str:
         return "handle"
 
     def poll(self, handle: str) -> ExecutorStatus:

@@ -8,7 +8,7 @@ import pytest
 
 from greenhouses import __main__ as entry
 from greenhouses import cli
-from greenhouses.core import Finalization, Outcome, Ports, RunState, Trigger, scan_trigger
+from greenhouses.core import Finalization, Outcome, Ports, Redactor, RunState, Trigger, scan_trigger
 from greenhouses.fakes import sample_work_item
 
 
@@ -36,7 +36,9 @@ def test_unknown_command_exits_two(capsys: pytest.CaptureFixture[str]) -> None:
     assert "usage" in capsys.readouterr().err
 
 
-def _failed_run(trigger: Trigger, ports: Ports) -> Finalization:
+def _failed_run(
+    trigger: Trigger, ports: Ports, *, redactor: Redactor | None = None
+) -> Finalization:
     return Finalization(Outcome.FAILED, (RunState.FINALIZED,), "ArtifactError")
 
 

@@ -31,7 +31,10 @@ from greenhouses.core import (
     LeaseLostError,
     Outcome,
     Ports,
+    RunConfig,
     RunState,
+    SecretValue,
+    SupervisorCredential,
     event_trigger,
     scan_trigger,
 )
@@ -115,6 +118,28 @@ def test_rejected_finalization_maps_the_store_error(error: BaseException, outcom
     assert finalization.states[-1] is RunState.FINALIZED
 
 
+def test_rejected_finalization_redacts_a_detail_equal_to_a_credential_value() -> None:
+    # The store-failure path builds a fresh finalization from the store error's type
+    # name, which is run-visible output like any other: a credential value that equals
+    # it (a supervisor value of ``RuntimeError``) must be redacted before the record
+    # is returned, exactly as on the walk path.
+    store = _RejectingRunStateStore(RuntimeError(_MARKER))
+    config = RunConfig(
+        supervisor=SupervisorCredential(
+            name="supervisor",
+            value=SecretValue("RuntimeError"),
+            path="/run/secrets/supervisor",
+            identities={"echo": "supervisor-bot"},
+        )
+    )
+    ports = replace(_ports(), runs=store)
+    finalization = run(scan_trigger(sample_work_item()), ports, config=config)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "***"
+    assert "RuntimeError" not in repr(finalization)
+    assert finalization.states[-1] is RunState.FINALIZED
+
+
 def test_a_retry_after_a_rejected_finalization_does_not_repeat_the_side_effect() -> None:
     # The publish succeeded but the store rejected the finalization, so no record
     # exists for a retry to find. The retry walks the lifecycle again and calls the
@@ -188,3 +213,43 @@ def test_a_store_read_failure_fails_closed_without_publishing() -> None:
     assert finalization.states == (RunState.FINALIZED,)
     assert store.records[trigger.key] == finalization
     assert _MARKER not in repr(finalization)
+
+
+def _supervisor(value: str) -> SupervisorCredential:
+    return SupervisorCredential(
+        name="supervisor",
+        value=SecretValue(value),
+        path="/run/secrets/supervisor",
+        identities={"echo": "supervisor-bot"},
+    )
+
+
+def test_a_store_read_failure_redacts_a_detail_equal_to_the_supervisor_value() -> None:
+    # The fast path is read before the ordinary arming point, but the failed read's
+    # type name is run-visible output: the value must arm the redactor before that
+    # detail is built, or a store error of the same name discloses it in the record.
+    store = _UnreadableRunStateStore(RuntimeError(_MARKER))
+    trigger = scan_trigger(sample_work_item())
+    config = RunConfig(supervisor=_supervisor("RuntimeError"))
+    ports = replace(_ports(), runs=store)
+    finalization = run(trigger, ports, config=config)
+    assert finalization.outcome is Outcome.FAILED
+    assert finalization.detail == "***"
+    assert "RuntimeError" not in repr(finalization)
+    record = store.records[trigger.key]
+    assert record == finalization
+    assert record.detail == "***"
+    assert _MARKER not in repr(record)
+
+
+def test_a_store_read_failure_with_an_unarmable_supervisor_value_denies() -> None:
+    # A value too short to arm cannot be redacted from the store error's type name, so
+    # the run denies instead of returning a detail the redactor cannot clean.
+    store = _UnreadableRunStateStore(RuntimeError(_MARKER))
+    trigger = scan_trigger(sample_work_item())
+    config = RunConfig(supervisor=_supervisor("short"))
+    ports = replace(_ports(), runs=store)
+    finalization = run(trigger, ports, config=config)
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert store.records[trigger.key] == finalization

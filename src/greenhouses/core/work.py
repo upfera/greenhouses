@@ -50,12 +50,13 @@ class Trigger:
 
 @dataclass(frozen=True)
 class Finalization:
-    """How a run ended: the outcome, the states reached and the failing type name.
+    """How a run ended: the outcome, the states reached, the failing type name.
 
     ``detail`` holds only the type name of the error that ended the run, never its
-    message.
+    message. ``grants`` names the grants the run declared, never their values.
     """
 
     outcome: Outcome
     states: tuple[RunState, ...]
     detail: str | None = None
+    grants: tuple[str, ...] = ()

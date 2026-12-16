@@ -7,7 +7,9 @@ from typing import Final
 import pytest
 
 from greenhouses.core import (
+    MIN_SECRET_LENGTH,
     DeniedError,
+    ExecutionRequest,
     ExecutorStatus,
     Finalization,
     Outcome,
@@ -25,8 +27,10 @@ from greenhouses.fakes import (
     FakeClock,
     InMemoryArtifactStore,
     InMemoryExecutor,
+    InMemoryLog,
     InMemoryPublisher,
     InMemoryRunStateStore,
+    InMemorySecretStore,
     InMemoryWorkItemSource,
     sample_artifact_text,
     sample_ports,
@@ -60,26 +64,56 @@ def test_in_memory_source_rejects_another_reference() -> None:
 def test_in_memory_publisher_records_publications() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish("run", _ITEM, artifact)
+    publisher.publish("run", "echo", _ITEM, artifact)
     assert publisher.published == [(_ITEM, artifact)]
+    assert publisher.identities == ["echo"]
 
 
 def test_in_memory_publisher_is_idempotent_per_run_id() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish("run", _ITEM, artifact)
-    publisher.publish("run", _ITEM, artifact)
+    publisher.publish("run", "echo", _ITEM, artifact)
+    publisher.publish("run", "other", _ITEM, artifact)
     assert publisher.published == [(_ITEM, artifact)]
-    publisher.publish("other", _ITEM, artifact)
+    assert publisher.identities == ["echo"]
+    publisher.publish("other", "echo", _ITEM, artifact)
     assert publisher.published == [(_ITEM, artifact), (_ITEM, artifact)]
+    assert publisher.identities == ["echo", "echo"]
 
 
-def test_in_memory_executor_reports_success() -> None:
-    executor = InMemoryExecutor("text")
-    handle = executor.start({"a": "b"})
+def test_in_memory_executor_reports_success_and_records_the_request() -> None:
+    executor = InMemoryExecutor("text", capabilities=frozenset({"shell"}))
+    request = ExecutionRequest(snapshot={"a": "b"}, instructions="go", environment={}, arguments=())
+    handle = executor.start(request)
+    assert executor.capabilities() == frozenset({"shell"})
+    assert executor.requests == [request]
     assert executor.poll(handle) is ExecutorStatus.SUCCEEDED
     assert executor.result(handle) == "text"
     executor.stop(handle)
+
+
+def test_in_memory_secret_store_resolves_for_the_run() -> None:
+    store = InMemorySecretStore({("token", "run"): "a-long-enough-value"})
+    assert store.resolve("token", "run").reveal() == "a-long-enough-value"
+
+
+def test_in_memory_secret_store_refuses_a_missing_grant() -> None:
+    store = InMemorySecretStore()
+    with pytest.raises(LookupError):
+        store.resolve("token", "run")
+
+
+def test_in_memory_secret_store_refuses_a_value_too_short_to_redact() -> None:
+    store = InMemorySecretStore({("token", "run"): "x" * (MIN_SECRET_LENGTH - 1)})
+    with pytest.raises(ValueError):
+        store.resolve("token", "run")
+
+
+def test_in_memory_log_records_every_line() -> None:
+    log = InMemoryLog()
+    log.emit("one")
+    log.emit("two")
+    assert log.lines == ["one", "two"]
 
 
 def test_in_memory_artifact_store_round_trip() -> None:
@@ -101,7 +135,10 @@ def test_in_memory_run_state_store_round_trip() -> None:
 def test_echo_role_builds_the_request_and_validates_a_match() -> None:
     role = EchoRole()
     request = role.build_request(_ITEM)
-    assert request == {"a": "b"}
+    assert request.snapshot == {"a": "b"}
+    assert request.grants == {}
+    assert role.role() == SAMPLE_SUMMARY
+    assert role.requested_grants() == frozenset()
     role.validate(_ITEM, ResultArtifact(version="1", summary=SAMPLE_SUMMARY, content=_CONTENT))
 
 
