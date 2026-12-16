@@ -60,6 +60,7 @@ content, including content returned under a stale revision field, ends it
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import Final
 
@@ -223,8 +224,31 @@ def _resolve_grants(run: _Run) -> dict[str, ExecutionGrant]:
     return grants
 
 
+def _request_text(request: ExecutionRequest) -> Iterator[str]:
+    yield from request.snapshot.keys()
+    yield from request.snapshot.values()
+    yield request.instructions
+    yield from request.environment.keys()
+    yield from request.environment.values()
+    yield from request.arguments
+    for grant in request.grants.values():
+        yield grant.name  # The runtime keys the mapping by this same name.
+        yield grant.run_id
+        yield grant.value.reveal()
+
+
+def _check_request_isolation(config: RunConfig, request: ExecutionRequest) -> None:
+    supervisor = config.supervisor
+    if supervisor is None:
+        return
+    value = supervisor.value.reveal()
+    path = supervisor.path
+    if any(value in text or (path and path in text) for text in _request_text(request)):
+        raise DeniedError("the execution request contains supervisor credential material")
+
+
 def grant(run: _Run, request: ExecutionRequest) -> ExecutionRequest:
-    """The ``granted`` step: check the declaration, resolve the grants, arm the redactor.
+    """The ``granted`` step: resolve declared grants and check the completed request.
 
     The publishing identity is resolved here too, from the run's role, so a role the
     supervisor cannot name a publishing identity for denies the run before the
@@ -234,7 +258,14 @@ def grant(run: _Run, request: ExecutionRequest) -> ExecutionRequest:
     run.grants = tuple(sorted(run.config.grants))
     run.identity = _publishing_identity(run.ports, run.config)
     resolved = _resolve_grants(run)
-    return replace(request, grants=resolved)
+    request = replace(
+        request,
+        snapshot=dict(request.snapshot),
+        environment=dict(request.environment),
+        grants=resolved,
+    )
+    _check_request_isolation(run.config, request)
+    return request
 
 
 def execute(ports: Ports, request: ExecutionRequest, deadline: float) -> str:

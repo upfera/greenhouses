@@ -63,11 +63,12 @@ are kept apart:
   credential an execution may hold.
 
 A run's configuration declares the grant names it needs and the executor
-capabilities it requires. The `granted` step resolves exactly those grants and
-hands the execution one `ExecutionRequest` — the work-item snapshot, the
-instructions, an environment mapping, the arguments and the grants. A grant the
-role requests but the run did not declare, a declared grant that cannot be
-resolved, and a required capability the executor does not declare each end the run
+capabilities it requires. The `granted` step resolves exactly those grants and hands
+the execution one `ExecutionRequest` — the work-item snapshot, the instructions, an
+environment mapping, the arguments and the grants — after verifying that the completed
+request contains neither the configured supervisor credential's value nor its file
+path. A grant the role requests but the run did not declare, a declared grant that
+cannot be resolved, and a required capability the executor does not declare each end the run
 `denied`, a terminal outcome distinct from `failed`, before the executor is
 started. There is no fallback to fewer permissions. Neither a result artifact nor
 the run's configuration may name a publishing identity: one that tries is rejected

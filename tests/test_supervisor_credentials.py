@@ -23,10 +23,12 @@ from greenhouses.core import (
     Redactor,
     ResultArtifact,
     RunConfig,
+    RunState,
     SecretValue,
     SupervisorCredential,
     WorkItem,
     WorkItemRef,
+    revision_of,
     scan_trigger,
 )
 from greenhouses.fakes import (
@@ -46,10 +48,14 @@ from greenhouses.runtime import run
 _ROLE: Final = "supervisor-role"
 _IDENTITY: Final = "supervisor-bot"
 _PATH: Final = "/run/secrets/supervisor"
+_VALUE: Final = "test-supervisor-value"
 
 
 class _Role:
     """A role that requests no grants and accepts any artifact."""
+
+    def __init__(self, request: ExecutionRequest | None = None) -> None:
+        self._request = request if request is not None else ExecutionRequest({}, "", {}, ())
 
     def role(self) -> str:
         return _ROLE
@@ -58,12 +64,7 @@ class _Role:
         return frozenset()
 
     def build_request(self, item: WorkItem) -> ExecutionRequest:
-        return ExecutionRequest(
-            snapshot=dict(item.content),
-            instructions="",
-            environment={},
-            arguments=(),
-        )
+        return replace(self._request, snapshot=dict(item.content))
 
     def validate(self, item: WorkItem, artifact: ResultArtifact) -> None:
         return None
@@ -94,6 +95,141 @@ def _supervisor(value: str) -> SupervisorCredential:
         path=_PATH,
         identities={_ROLE: _IDENTITY},
     )
+
+
+@pytest.mark.parametrize("needle", [_VALUE, _PATH, "/x"], ids=["value", "path", "short-path"])
+@pytest.mark.parametrize("count", [1, 2], ids=["single", "repeated"])
+@pytest.mark.parametrize(
+    "field",
+    [
+        "snapshot-key",
+        "snapshot-value",
+        "instructions",
+        "environment-key",
+        "environment-value",
+        "argument",
+    ],
+)
+def test_supervisor_material_in_request_denies_before_execution(
+    needle: str, count: int, field: str
+) -> None:
+    text = f"prefix:{needle * count}:suffix"
+    content = dict(sample_work_item().content)
+    if field == "snapshot-key":
+        content[text] = "safe"
+    if field == "snapshot-value":
+        content["payload"] = text
+    item = replace(sample_work_item(), content=content, revision=revision_of(content))
+    trigger = scan_trigger(item)
+    request = ExecutionRequest(
+        snapshot={},
+        instructions=text if field == "instructions" else "do the work",
+        environment={
+            text if field == "environment-key" else "INPUT": text
+            if field == "environment-value"
+            else "safe"
+        },
+        arguments=("--flag", text) if field == "argument" else ("--flag",),
+    )
+    executor = InMemoryExecutor(sample_artifact_text())
+    publisher = InMemoryPublisher()
+    runs = InMemoryRunStateStore()
+    log = InMemoryLog()
+    ports = replace(
+        _ports(),
+        source=InMemoryWorkItemSource(item),
+        role=_Role(request),
+        executor=executor,
+        publisher=publisher,
+        runs=runs,
+        log=log,
+    )
+    supervisor = replace(_supervisor(_VALUE), path=_PATH if needle == _VALUE else needle)
+
+    finalization = run(trigger, ports, RunConfig(supervisor=supervisor))
+
+    assert finalization.outcome is Outcome.DENIED
+    assert finalization.detail == "DeniedError"
+    assert RunState.EXECUTING not in finalization.states
+    assert executor.requests == []
+    assert publisher.published == []
+    assert runs.get(trigger.key) == finalization
+    assert needle not in repr((finalization, log.lines))
+
+
+@pytest.mark.parametrize("path", ["", _PATH], ids=["empty-path", "absent-from-request"])
+def test_safe_request_with_supervisor_still_executes(path: str) -> None:
+    executor = InMemoryExecutor(sample_artifact_text())
+    ports = replace(_ports(), executor=executor)
+    supervisor = replace(_supervisor(_VALUE), path=path)
+
+    finalization = run(scan_trigger(sample_work_item()), ports, RunConfig(supervisor=supervisor))
+
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert executor.requests == [ExecutionRequest(dict(sample_work_item().content), "", {}, ())]
+
+
+@pytest.mark.parametrize("field", ["grant-name", "grant-run-id", "grant-value"])
+def test_supervisor_material_in_resolved_grant_denies_before_execution(field: str) -> None:
+    trigger = scan_trigger(sample_work_item())
+    name = _PATH if field == "grant-name" else "execution-token"
+    value = _VALUE if field == "grant-value" else "safe-execution-value"
+    supervisor = _supervisor(trigger.key if field == "grant-run-id" else _VALUE)
+    executor = InMemoryExecutor(sample_artifact_text())
+    publisher = InMemoryPublisher()
+    ports = replace(
+        _ports(),
+        executor=executor,
+        publisher=publisher,
+        secrets=InMemorySecretStore({(name, trigger.key): value}),
+    )
+
+    finalization = run(trigger, ports, RunConfig(grants=frozenset({name}), supervisor=supervisor))
+
+    assert finalization.outcome is Outcome.DENIED
+    assert executor.requests == []
+    assert publisher.published == []
+
+
+@pytest.mark.parametrize("field", ["snapshot", "environment"])
+def test_mutable_request_mappings_are_copied_before_isolation_check(field: str) -> None:
+    trigger = scan_trigger(sample_work_item())
+    backing = {"key": "safe"}
+
+    class _MutatingRole:
+        def role(self) -> str:
+            return _ROLE
+
+        def requested_grants(self) -> frozenset[str]:
+            return frozenset()
+
+        def build_request(self, item: WorkItem) -> ExecutionRequest:
+            return ExecutionRequest(
+                snapshot=backing if field == "snapshot" else {},
+                instructions="",
+                environment=backing if field == "environment" else {},
+                arguments=(),
+            )
+
+        def validate(self, item: WorkItem, artifact: ResultArtifact) -> None:
+            return None
+
+    class _MutatingSecretStore:
+        def resolve(self, name: str, run_id: str) -> SecretValue:
+            backing["key"] = _VALUE
+            return SecretValue("safe-execution-value")
+
+    executor = InMemoryExecutor(sample_artifact_text())
+    ports = replace(
+        _ports(), role=_MutatingRole(), executor=executor, secrets=_MutatingSecretStore()
+    )
+
+    finalization = run(
+        trigger, ports, RunConfig(grants=frozenset({"token"}), supervisor=_supervisor(_VALUE))
+    )
+
+    assert finalization.outcome is Outcome.DENIED
+    assert executor.requests == []
 
 
 class _RaisingSource:

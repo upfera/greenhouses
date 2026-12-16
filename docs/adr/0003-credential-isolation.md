@@ -46,8 +46,9 @@ execution may hold. The two types are distinct on purpose.
 `resolve(name, run_id)` is the run's only source of values. The `granted` step
 resolves exactly the grant names the run declared and hands the execution an
 `ExecutionRequest` built from the work-item snapshot, the instructions, an
-environment mapping, the arguments and the resolved grants. The request is the
-only channel: the publisher, the secret store and the supervisor credential are
+environment mapping, the arguments and the resolved grants, after verifying that none
+of them contains the configured supervisor credential's value or file path. The request
+is the only channel: the publisher, the secret store and the supervisor credential are
 not reachable from it or from the executor port.
 
 **Fail closed.** A run's `RunConfig` declares the grant names it needs and the
