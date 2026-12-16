@@ -3,7 +3,7 @@
 The supervisor value arms the same redactor as every execution grant. A value too
 short to redact safely would match inside unrelated output, so the runtime validates
 it before arming and ends the run ``denied`` before the executor starts. A published
-replay arms the redactor before returning its record and never publishes again.
+replay requires successful arming before returning cached data and never publishes again.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from greenhouses.cli import summarize
 from greenhouses.core import (
     MIN_SECRET_LENGTH,
     ExecutionRequest,
+    Finalization,
     Outcome,
     Ports,
     Redactor,
@@ -140,19 +141,34 @@ def test_supervisor_value_too_short_to_redact_denies_without_arming_the_redactor
     assert summarize(finalization, _run_id(), redactor)["run_id"] == _run_id()
 
 
-def test_a_short_supervisor_value_does_not_disturb_a_published_run() -> None:
-    # A value that cannot arm the redactor still cannot disturb a published key:
-    # the retry returns its record rather than overwriting it or publishing again.
+@pytest.mark.parametrize("value", ["", "secret"])
+def test_replay_denies_an_unarmable_supervisor_without_touching_the_published_run(
+    value: str,
+) -> None:
     publisher = InMemoryPublisher()
+    executor = InMemoryExecutor(sample_artifact_text())
     runs = InMemoryRunStateStore()
+    log = InMemoryLog()
     trigger = scan_trigger(sample_work_item())
-    ports = replace(_ports(), publisher=publisher, runs=runs)
-    first = run(trigger, ports)
+    secrets = InMemorySecretStore({("secret", trigger.key): "unrelated-grant-value"})
+    ports = replace(
+        _ports(), publisher=publisher, executor=executor, runs=runs, secrets=secrets, log=log
+    )
+    first = run(trigger, ports, RunConfig(grants=frozenset({"secret"})))
     assert first.outcome is Outcome.PUBLISHED
-    second = run(trigger, ports, RunConfig(supervisor=_supervisor(_run_id()[:1])))
-    assert second == first
-    assert runs.get(trigger.key) == first
+    assert first.grants == ("secret",)
+    original_lines = tuple(log.lines)
+
+    config = RunConfig(supervisor=_supervisor(value))
+    for _ in range(2):
+        denied = run(trigger, ports, config)
+        assert denied == Finalization(Outcome.DENIED, ())
+        assert runs.get(trigger.key) is first
+
+    assert run(trigger, ports) == first
+    assert len(executor.requests) == 1
     assert len(publisher.published) == 1
+    assert tuple(log.lines) == original_lines
 
 
 def test_replay_redacts_a_supervisor_value_matching_a_stored_grant_name() -> None:

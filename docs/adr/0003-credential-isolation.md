@@ -75,7 +75,9 @@ stored record, exactly as in the log line that carries it. The idempotency fast 
 is not an exception: a published replay arms the current supervisor value before
 returning the cached finalization and redacts its returned detail and grant names.
 That also arms the caller's summary redactor for a run id equal to the value; the
-stored record is not rewritten and the side effect is not repeated.
+stored record is not rewritten and the side effect is not repeated. If the current
+supervisor value cannot arm the redactor, the replay returns `denied` without
+exposing cached data, rewriting the record or repeating the side effect.
 An execution that echoes a resolved value into the artifact
 ends the run `denied` before the artifact is persisted or published, because the
 artifact is the one output that leaves the system.

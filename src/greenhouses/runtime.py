@@ -32,14 +32,13 @@ cannot interrupt a step or the finalization: a sink failure never changes a run'
 outcome and never leaves a published side effect unrecorded.
 
 The trigger key is the run's idempotency key. Before any work, the runtime reads
-the run-state store for that key: a key that already published returns its stored
-finalization without executing again, so a retry cannot repeat the side effect. The
-current supervisor value arms the shared redactor before that cached finalization
-is returned, and its detail and grant names are redacted in the returned view
-without rewriting the stored record. A key that ended any other way performed no
-side effect and is not cached, so it can be retried. If the store cannot be read,
-the run cannot know whether the side effect already happened, so it fails closed
-and does not execute.
+the run-state store for that key: a key that already published does not execute
+again, so a retry cannot repeat the side effect. The current supervisor value arms
+the shared redactor before the cached finalization is returned with its detail and
+grant names redacted. If the value cannot arm the redactor, the replay is denied
+without returning cached data. Neither path rewrites the record. A key that ended
+any other way is not cached, so it can be retried. If the store cannot be read,
+the run fails closed rather than risk repeating the side effect.
 
 The published record is the fast path, not the only guard. When the side effect
 succeeds but the finalization write is rejected, no record exists for a retry to
@@ -445,11 +444,8 @@ def _try_arm_supervisor(redactor: Redactor, config: RunConfig) -> BaseException 
     """Arm the supervisor value, returning the error instead of raising it.
 
     ``None`` means the redactor carries the value, or the run has no supervisor to
-    arm. A value that cannot be armed is reported rather than raised so the stored
-    fast path still answers for a published key, and so the store-read failure path
-    can arm before it builds a detail: that detail is the store error's type name,
-    which a credential value may equal, and leaving it unredacted would disclose the
-    value through the returned and stored record.
+    arm. On failure, the caller still checks for a published record so the denial
+    does not overwrite it.
     """
     try:
         _arm_supervisor(redactor, config)
@@ -468,39 +464,33 @@ def run(
     """Walk ``trigger`` through every state and say how the run ended.
 
     The trigger key is the run id the finalization is recorded under, and its
-    idempotency key: a key that already published returns its stored finalization
-    without executing again. ``config`` declares the run's grants and required
-    capabilities and carries its supervisor credential.
+    idempotency key: a key that already published never executes again.
+    ``config`` declares the run's grants and required capabilities and carries its
+    supervisor credential.
 
     ``redactor`` is the redactor the run arms with the supervisor value it starts
     with and every grant value it hands out. A composition root passes one in and
     reuses it to redact the run id it prints, so the summary cannot expose a value
     that happens to equal that identifier; the run id is the one run-visible output
-    the runtime itself never formats. The supervisor value is armed before any
-    stored or newly built finalization is returned, including a published replay,
-    whose returned view is redacted without changing the stored record. A value too
-    short to redact safely denies a new run before the executor is started, but does
-    not disturb a published replay.
+    the runtime itself never formats. A supervisor value that cannot arm the
+    redactor denies the invocation before execution. For a published key, that
+    denial carries no cached data and leaves the stored record unchanged.
     """
     effective = config or RunConfig()
     shared = redactor if redactor is not None else Redactor()
     run_state = _Run(trigger=trigger, ports=ports, config=effective, budget=budget, redactor=shared)
+    arm_error = _try_arm_supervisor(shared, effective)
     try:
         stored = _stored_publish(ports, trigger.key)
     except Exception as error:  # noqa: BLE001 - a store read failure must not escape
         # Without the idempotency read the run cannot know whether the side effect
         # already happened, so it fails closed rather than risk publishing twice.
-        # The store error's type name is run-visible output, so the supervisor value
-        # is armed before that detail is built; a value that cannot be armed denies
-        # the run rather than leave a detail it cannot redact.
-        arm_error = _try_arm_supervisor(shared, effective)
-        if arm_error is not None:
-            return _finalize(run_state, outcome_for(arm_error), type(arm_error).__name__)
-        return _finalize(run_state, outcome_for(error), type(error).__name__)
+        terminal_error = arm_error if arm_error is not None else error
+        return _finalize(run_state, outcome_for(terminal_error), type(terminal_error).__name__)
     if stored is not None:
-        _try_arm_supervisor(shared, effective)
+        if arm_error is not None:
+            return Finalization(outcome_for(arm_error), ())
         return _redacted_stored(stored, shared)
-    arm_error = _try_arm_supervisor(shared, effective)
     if arm_error is not None:
         return _finalize(run_state, outcome_for(arm_error), type(arm_error).__name__)
     try:

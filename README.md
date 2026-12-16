@@ -43,10 +43,10 @@ python -m greenhouses run
 
 The run id is the sample trigger's idempotency key, so the summary is
 deterministic. The key is the run's idempotency key in general: before starting,
-the runtime reads the run-state store, and a key that already published returns the
-stored finalization without performing the side effect again. When the side effect
-succeeds but storing the finalization fails, no record exists for a retry to find,
-so the publisher itself is keyed by the run id and treats a repeated call as a
+the runtime reads the run-state store and does not repeat the side effect for a
+key that already published. When the side effect succeeds but storing the
+finalization fails, no record exists for a retry to find, so the publisher itself
+is keyed by the run id and treats a repeated call as a
 no-op: the side effect happens at most once per key. The command exits `0` only
 when the outcome is `published` and exits `2` for any argument other than `run`. A
 real wait belongs to a future executor adapter: the polling loop never sleeps.
@@ -89,6 +89,8 @@ value that happens to equal the run id is replaced rather than disclosed. A publ
 replay arms the current supervisor value before returning its cached finalization:
 the returned detail and grant names, and the caller's run-id summary, pass through
 the same redactor without rewriting the stored record or repeating the side effect.
+If the current supervisor value cannot arm the redactor, the replay returns
+`denied` without returning any stored data or changing the published record.
 A record may name a grant and never contains its value; a grant name that carries a
 resolved value is redacted the same way, so no value reaches run-visible output
 through a name. The recorded failing type name is redacted too, on the walk path, the
