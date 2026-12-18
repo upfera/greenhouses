@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,40 @@ def test_executor_never_sees_the_app_key_its_path_or_the_token(
     request = json.loads(captured["stdin"])
     assert request["snapshot"]["ref"] == "1"
     assert request["grants"] == {}
+
+
+@pytest.mark.parametrize("target", ["key", "key-path", "resolved-key-path", "token"])
+def test_executor_command_carrying_credential_material_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    fake = FakeGitHub()
+    fake.add_issue(1, title="Issue 1")
+    script = tmp_path / "executor.py"
+    script.write_text(CAPTURE_SCRIPT, encoding="utf-8")
+    capture = tmp_path / "capture.json"
+    monkeypatch.setenv("CAPTURE_PATH", str(capture))
+    config = make_config(
+        tmp_path,
+        fake,
+        executor_command=(sys.executable, str(script)),
+        executor_env=("CAPTURE_PATH",),
+    )
+    needles = {
+        "key": private_key_text(),
+        "key-path": config.private_key_path,
+        "resolved-key-path": str(Path(config.private_key_path).resolve()),
+        "token": fake.token,
+    }
+    config = replace(
+        config,
+        executor_command=(*config.executor_command, needles[target]),
+    )
+    lines = scan_triage(config, http_request=fake.request)
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "failed", None)
+    ]
+    assert not capture.exists()
+    assert fake.issue_comments(1) == []
 
 
 def test_scan_triage_uses_the_default_http_request_when_none_is_given(

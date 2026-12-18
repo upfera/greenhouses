@@ -99,6 +99,44 @@ def test_process_executor_excludes_forbidden_material_from_the_environment() -> 
     assert set(document["env"]) - {"LC_CTYPE"} == {"PATH", "ALLOWED"}
 
 
+@pytest.mark.parametrize("where", ["command", "request"])
+@pytest.mark.parametrize("needle", ["secret-material", "prefix-secret-material-suffix"])
+def test_process_executor_rejects_forbidden_material_in_the_effective_argv(
+    where: str, needle: str
+) -> None:
+    command = [sys.executable, "-c", _reader_script()]
+    arguments: tuple[str, ...] = ("--extra",)
+    if where == "command":
+        command.append(needle * 2)
+    else:
+        arguments = ("--extra", needle, needle)
+    executor = ProcessExecutor(
+        command,
+        timeout=5.0,
+        base_env={},
+        forbidden_values=("", "secret-material", "SECRET_NAME"),
+    )
+    request = ExecutionRequest(
+        snapshot={"ref": "1"},
+        instructions="go",
+        environment={},
+        arguments=arguments,
+    )
+    with pytest.raises(ExecutionError):
+        executor.start(request)
+
+
+def test_process_executor_empty_forbidden_value_does_not_reject_argv() -> None:
+    executor = ProcessExecutor(
+        [sys.executable, "-c", _reader_script()],
+        timeout=5.0,
+        base_env={},
+        forbidden_values=("",),
+    )
+    handle = executor.start(_request())
+    assert executor.poll(handle) is ExecutorStatus.SUCCEEDED
+
+
 def test_process_executor_nonzero_exit_is_failed() -> None:
     executor = ProcessExecutor(
         [sys.executable, "-c", "import sys; sys.exit(3)"],

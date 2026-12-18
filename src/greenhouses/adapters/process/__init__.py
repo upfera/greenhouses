@@ -2,8 +2,10 @@
 
 The process receives the ``ExecutionRequest`` as JSON on stdin and writes its
 result artifact to stdout. Its environment contains only ``PATH`` and the variable
-names the operator allowed, minus any entry carrying forbidden credential material;
-its arguments are the configured command.
+names the operator allowed, minus any entry carrying forbidden credential material.
+Its arguments are the configured command followed by the request arguments; an
+effective argv carrying forbidden credential material is rejected before the process
+starts.
 """
 
 from __future__ import annotations
@@ -71,6 +73,13 @@ def _environment(
     return result
 
 
+def _argv(command: Sequence[str], arguments: Sequence[str], forbidden: Sequence[str]) -> list[str]:
+    effective = [*command, *arguments]
+    if any(_contains_material(part, forbidden) for part in effective):
+        raise ExecutionError("the executor arguments contain forbidden credential material")
+    return effective
+
+
 class ProcessExecutor:
     """Starts one local process per execution and enforces its timeout."""
 
@@ -97,9 +106,10 @@ class ProcessExecutor:
 
     def start(self, request: ExecutionRequest) -> str:
         payload = json.dumps(_request_document(request), sort_keys=True, separators=(",", ":"))
+        argv = _argv(self._command, request.arguments, self._forbidden_values)
         environment = _environment(self._base_env, self._env_names, self._forbidden_values)
         process = subprocess.Popen(  # noqa: S603 - the command is the operator's configuration
-            [*self._command, *request.arguments],
+            argv,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
