@@ -109,6 +109,18 @@ class SQLiteStore:
             ).fetchone()
         return None if row is None else int(row[0])
 
+    def unfinished(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
+        with closing(sqlite3.connect(self._path)) as db:
+            rows = db.execute(
+                "SELECT key, item, sequence, source FROM runs WHERE item = ? "
+                "AND finalization IS NULL ORDER BY sequence, key",
+                (item.id,),
+            ).fetchall()
+        return tuple(
+            RunRecord(Trigger(key, WorkItemRef(item_id), sequence, TriggerSource(source)))
+            for key, item_id, sequence, source in rows
+        )
+
     def acquire(self, trigger: Trigger, duration: float, clock: Clock) -> Lease | None:
         item = trigger.reference
         with self._write() as db:
@@ -146,3 +158,18 @@ class SQLiteStore:
                 (lease.item.id, lease.run_id, lease.fence),
             ).fetchone()
         return row is not None and clock.now() < float(row[0])
+
+    def is_expired(self, item: WorkItemRef, run_id: str, clock: Clock) -> bool:
+        with closing(sqlite3.connect(self._path)) as db:
+            row = db.execute(
+                "SELECT expiry FROM leases WHERE item = ? AND run_id = ?",
+                (item.id, run_id),
+            ).fetchone()
+        return row is not None and clock.now() >= float(row[0])
+
+    def release_run(self, item: WorkItemRef, run_id: str) -> None:
+        with self._write() as db:
+            db.execute(
+                "UPDATE leases SET run_id = NULL WHERE item = ? AND run_id = ?",
+                (item.id, run_id),
+            )

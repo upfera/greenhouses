@@ -14,6 +14,7 @@ from .artifacts import ResultArtifact
 from .errors import DeniedError
 from .execution import ExecutionRequest
 from .leases import Lease
+from .publications import Publication, PublicationResult
 from .secrets import SecretValue
 from .work import Finalization, RunRecord, Trigger, WorkItem, WorkItemRef
 
@@ -38,17 +39,16 @@ class Publisher(Protocol):
 
     The client must bound its wait by ``timeout`` seconds. The execution never
     chooses the identity, which the supervisor resolved for the run's role.
+
+    A supported publisher provides effect deduplication for the publication's
+    stable key as well as state convergence. It records the key, result and
+    accepted fence atomically at its own boundary, without depending on the lease
+    store. A key it has already recorded returns the recorded result before any
+    fence comparison; a same-key attempt with a different logical payload is an
+    idempotency conflict and is refused.
     """
 
-    def publish(
-        self,
-        run_id: str,
-        identity: str,
-        item: WorkItem,
-        artifact: ResultArtifact,
-        *,
-        timeout: float,
-    ) -> None: ...
+    def publish(self, publication: Publication, *, timeout: float) -> PublicationResult: ...
 
 
 class Executor(Protocol):
@@ -93,6 +93,10 @@ class RunStateStore(Protocol):
 
     def last_finalized_sequence(self, item: WorkItemRef) -> int | None: ...
 
+    def unfinished(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
+        """Return every unfinished record for ``item``."""
+        ...
+
 
 class LeaseStore(Protocol):
     """Coordinates time-limited, fenced ownership of work items."""
@@ -104,6 +108,14 @@ class LeaseStore(Protocol):
     def release(self, lease: Lease) -> None: ...
 
     def is_current(self, lease: Lease, clock: Clock) -> bool: ...
+
+    def is_expired(self, item: WorkItemRef, run_id: str, clock: Clock) -> bool:
+        """Whether ``item`` still records an expired lease held by ``run_id``."""
+        ...
+
+    def release_run(self, item: WorkItemRef, run_id: str) -> None:
+        """Release the lease recorded for ``run_id`` if it is still the holder."""
+        ...
 
 
 class Clock(Protocol):

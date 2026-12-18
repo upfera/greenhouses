@@ -23,8 +23,9 @@ from greenhouses.core import (
     Executor,
     Outcome,
     Ports,
+    Publication,
+    PublicationResult,
     Redactor,
-    ResultArtifact,
     RunConfig,
     RunState,
     SecretValue,
@@ -112,15 +113,7 @@ class _LeakingPublisher:
     def __init__(self, value: str) -> None:
         self._value = value
 
-    def publish(
-        self,
-        run_id: str,
-        identity: str,
-        item: WorkItem,
-        artifact: ResultArtifact,
-        *,
-        timeout: float,
-    ) -> None:
+    def publish(self, publication: Publication, *, timeout: float) -> PublicationResult:
         raise RuntimeError(f"the publisher leaked {self._value}")
 
 
