@@ -110,7 +110,7 @@ def _positive_number(data: dict[str, object], key: str) -> float:
 
 def load_config(path: str | Path) -> TriageConfig:
     """Read and validate one TOML scan configuration, naming any offending key."""
-    with Path(path).open("rb") as handle:
+    with Path(path).open("rb") as handle:  # NOSONAR - the operator supplies this path
         data = tomllib.load(handle)
     unknown = sorted(set(data) - _CONFIG_KEYS)
     if unknown:

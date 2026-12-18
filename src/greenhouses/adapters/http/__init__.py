@@ -1,8 +1,10 @@
 """The one HTTP owner: a small ``urllib.request`` wrapper with a mandatory timeout.
 
 Every call takes an explicit ``timeout`` and makes exactly one request, with no
-retries. An HTTP error status is returned as a ``Response`` rather than raised, so
-the caller can inspect the status and body; transport errors propagate.
+retries and no redirects. Refusing redirects keeps request headers, including an
+Authorization token, from being replayed to another origin. An HTTP error status
+is returned as a ``Response`` rather than raised, so the caller can inspect the
+status and body; transport errors propagate.
 """
 
 from __future__ import annotations
@@ -12,9 +14,29 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from email.message import Message
+from typing import IO, Final
 
 DEFAULT_TIMEOUT: Final = 30.0
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect instead of replaying the request and its headers."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Message,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_NoRedirect())
 
 
 @dataclass(frozen=True)
@@ -46,9 +68,7 @@ def request(
         url, data=body, headers=dict(headers or {}), method=method
     )
     try:
-        with urllib.request.urlopen(  # noqa: S310 - the HTTP adapter is the one URL owner
-            prepared, timeout=seconds
-        ) as response:
+        with _opener().open(prepared, timeout=seconds) as response:
             return Response(
                 status=int(response.status),
                 body=response.read(),

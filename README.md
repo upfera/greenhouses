@@ -20,7 +20,9 @@ every port in memory (including a fake GitHub transport and a scripted executor)
 `greenhouses.roles.triage` holds the first role. `greenhouses.adapters.http` and
 `greenhouses.adapters.process` are the only owners of HTTP and processes, and
 `greenhouses.adapters.github` uses the HTTP owner for App authentication, issue
-reads, pagination and comment writes.
+reads, pagination and comment writes. The HTTP owner makes one request per call
+with a mandatory timeout, never retries and never follows redirects, so an
+authenticated request is not replayed to another origin.
 
 The offline `greenhouses run` command still walks one built-in sample work item
 through the `echo` role with in-memory ports. There is no hosted executor, no
