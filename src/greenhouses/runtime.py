@@ -1,61 +1,4 @@
-"""The run lifecycle: walk one trigger through every state, offline and exactly.
-
-Eleven states, the closed transition table in ``greenhouses.core`` and one named
-function per step. ``lease`` is an explicit no-op until its port arrives; the
-``granted`` step resolves exactly the grants the run declared and ends the run
-``denied``, before the executor is started, when a grant is undeclared, cannot be
-resolved or needs a capability the executor does not declare.
-
-The credential boundary is enforced here. A run's configuration declares its
-grants and its required capabilities and may carry a supervisor credential; an
-identity named there, or by the result artifact, ends the run ``denied``. The
-executor receives one ``ExecutionRequest`` and nothing else: no publisher, no
-secret store and no supervisor credential is reachable from it. A redactor built
-from the supervisor value and every value handed out is applied to every log line
-the run emits, to the grant names in the stored record and the summary, and to the
-result artifact before it is stored, so no resolved value reaches a line, a record,
-a summary or a published artifact; it sees only those values. A secret value
-shorter than ``MIN_SECRET_LENGTH`` cannot be redacted safely, so a short supervisor
-value or a short grant ends the run ``denied`` before the redactor is armed with it.
-
-The runtime never lets an error escape: it maps the error to a terminal outcome,
-records the run and returns the finalization. A failure of the ``resolved`` step
-itself (the work-item source read) leaves no record by design, but its returned
-detail is redacted like every other. A run-state store
-that rejects the finalization is surfaced the same way: the store error maps to a
-terminal outcome, so the caller never receives ``published`` for a run whose
-record was not stored.
-
-Logging is best-effort on top of that guarantee. The ``emit`` helper applies the
-run's redactor and swallows any failure of the log sink, so a sink that raises
-cannot interrupt a step or the finalization: a sink failure never changes a run's
-outcome and never leaves a published side effect unrecorded.
-
-The trigger key is the run's idempotency key. Before any work, the runtime reads
-the run-state store for that key: a key that already published does not execute
-again, so a retry cannot repeat the side effect. The current supervisor value arms
-the shared redactor before the cached finalization is returned with its detail and
-grant names redacted. If the value cannot arm the redactor, the replay is denied
-without returning cached data. Neither path rewrites the record. A key that ended
-any other way is not cached, so it can be retried. If the store cannot be read,
-the run fails closed rather than risk repeating the side effect.
-
-The published record is the fast path, not the only guard. When the side effect
-succeeds but the finalization write is rejected, no record exists for a retry to
-find, so the retry walks the lifecycle again. The publisher is therefore keyed by
-the run id and performs the side effect at most once per key: a repeated
-``publish`` for a key that already published is a no-op, so the failure window
-cannot duplicate the side effect.
-
-Freshness is checked twice, with the same content-integrity invariant. At
-``resolved`` the item must carry the reference the trigger named and its revision
-must describe its own content, and a scan trigger must still derive the key it was
-keyed with. Before the side effect, ``validated`` re-reads the item and applies the
-same checks before requiring the revision the run started with. A reference
-mismatch is a source contract violation and ends the run ``failed``; changed
-content, including content returned under a stale revision field, ends it
-``stale``, so stale content is never published.
-"""
+"""Walk one trigger through the closed lifecycle under a fenced lease."""
 
 from __future__ import annotations
 
@@ -68,12 +11,15 @@ from greenhouses.core import (
     IDENTITY_KEY,
     MIN_SECRET_LENGTH,
     ArtifactError,
+    Clock,
     DeniedError,
     ExecutionError,
     ExecutionGrant,
     ExecutionRequest,
     ExecutorStatus,
     Finalization,
+    Lease,
+    LeaseLostError,
     Outcome,
     Ports,
     Redactor,
@@ -82,6 +28,7 @@ from greenhouses.core import (
     RunState,
     SourceError,
     StaleError,
+    SupersededError,
     Trigger,
     TriggerSource,
     WorkItem,
@@ -92,8 +39,6 @@ from greenhouses.core import (
     scan_trigger,
 )
 
-# The execution budget, in seconds, measured from the ``prepared`` instant. The
-# polling loop never sleeps; a future executor adapter owns the real wait.
 EXECUTION_BUDGET: Final = 600.0
 
 
@@ -109,6 +54,7 @@ class _Run:
     grants: tuple[str, ...] = ()
     redactor: Redactor = field(default_factory=Redactor)
     identity: str = ""
+    lease: Lease | None = None
 
     def emit(self, line: str) -> None:
         """Emit one log line with the run's redactor applied, best-effort.
@@ -168,25 +114,30 @@ def configure(ports: Ports, item: WorkItem) -> ExecutionRequest:
     return ports.role.build_request(item)
 
 
-def prepare(ports: Ports, budget: float) -> float:
-    """The ``prepared`` step: start the execution budget at the current instant.
-
-    The budget must be finite, and so must the deadline it forms: adding two finite
-    floats can overflow to infinity, and a non-finite deadline would make
-    ``clock.now() >= deadline`` never hold, so the poll loop would never spend the
-    budget. ``NaN`` and a non-finite clock reading are rejected the same way.
-    """
+def prepare(budget: float, duration: float) -> None:
+    """Validate the time limits before attempting to acquire a lease."""
     if not math.isfinite(budget):
-        raise ExecutionError(f"the execution budget must be finite, not {budget!r}")
-    deadline = ports.clock.now() + budget
-    if not math.isfinite(deadline):
-        raise ExecutionError(f"the execution deadline must be finite, not {deadline!r}")
-    return deadline
+        raise ExecutionError("the execution budget must be finite")
+    if not math.isfinite(duration) or duration <= max(budget, 0):
+        raise DeniedError("the lease duration must be longer than the execution budget")
 
 
-def lease() -> None:
-    """The ``leased`` step: a no-op until the lease port arrives."""
-    return None
+def _check_sequence(run: _Run) -> None:
+    if run.trigger.source is TriggerSource.EVENT:
+        highest = run.ports.runs.last_finalized_sequence(run.trigger.reference)
+        if highest is not None and run.trigger.sequence <= highest:
+            raise SupersededError("the event sequence has already been finalized or overtaken")
+
+
+def lease(run: _Run) -> Lease:
+    """Acquire the lease and establish the start of the execution budget."""
+    acquired = run.ports.leases.acquire(run.trigger, run.config.lease_duration, run.ports.clock)
+    if acquired is None:
+        raise LeaseLostError("a live lease already owns the work item")
+    run.lease = acquired
+    # A newer run could have finished and released while this run was preparing.
+    _check_sequence(run)
+    return acquired
 
 
 def _check_configuration(ports: Ports, config: RunConfig) -> None:
@@ -268,14 +219,24 @@ def grant(run: _Run, request: ExecutionRequest) -> ExecutionRequest:
     return request
 
 
+def _remaining(clock: Clock, deadline: float) -> float:
+    remaining = deadline - clock.now()
+    if not 0 < remaining < math.inf:
+        raise ExecutionError("the execution budget is spent")
+    return remaining
+
+
 def execute(ports: Ports, request: ExecutionRequest, deadline: float) -> str:
     """The ``executing`` step: start the executor and poll within the budget."""
+    _remaining(ports.clock, deadline)
     handle = ports.executor.start(request)
     while True:
         status = ports.executor.poll(handle)
-        if ports.clock.now() >= deadline:
+        try:
+            _remaining(ports.clock, deadline)
+        except ExecutionError:
             ports.executor.stop(handle)
-            raise ExecutionError("the execution budget is spent")
+            raise
         if status is not ExecutorStatus.RUNNING:
             break
     if status is ExecutorStatus.SUCCEEDED:
@@ -334,15 +295,14 @@ def _publishing_identity(ports: Ports, config: RunConfig) -> str:
     return config.supervisor.identity_for(role)
 
 
-def publish(run: _Run, item: WorkItem, artifact: ResultArtifact) -> None:
-    """The ``published`` step: the supervisor performs the side effect under its identity.
-
-    The run id is the trigger's idempotency key, so a repeated publish for a key
-    that already published is a no-op and the side effect happens at most once. The
-    identity was resolved for the run's role at ``granted`` and is never chosen by
-    the execution.
-    """
-    run.ports.publisher.publish(run.trigger.key, run.identity, item, artifact)
+def publish(
+    run: _Run, item: WorkItem, artifact: ResultArtifact, held: Lease, deadline: float
+) -> None:
+    """Check the fence and budget immediately before starting the side effect."""
+    if not run.ports.leases.is_current(held, run.ports.clock):
+        raise LeaseLostError("the run no longer holds the work item lease")
+    remaining = _remaining(run.ports.clock, deadline)
+    run.ports.publisher.publish(run.trigger.key, run.identity, item, artifact, timeout=remaining)
 
 
 def _redacted(redactor: Redactor, text: str | None) -> str | None:
@@ -358,53 +318,36 @@ def _redacted(redactor: Redactor, text: str | None) -> str | None:
     return None if text is None else redactor.redact(text)
 
 
-def _record(
-    ports: Ports, run_id: str, finalization: Finalization, redactor: Redactor
-) -> Finalization:
-    """Store the finalization, surfacing a store failure as a ``failed`` finalization.
-
-    A store that rejects the finalization has not recorded the run, so the caller
-    must not be told the run ended with the outcome that could not be stored: a
-    ``published`` would invite a retry that repeats the side effect. The store error
-    maps through the same outcome function as every other error, and only its type
-    name is kept, never its message. That type name is run-visible output too, so it
-    is passed through the run's redactor before it is stored. No store failure
-    escapes the runtime.
-    """
+def _finalize(run: _Run, outcome: Outcome, detail: str | None) -> Finalization:
+    grants = tuple(run.redactor.redact(name) for name in run.grants)
+    states = tuple(run.states)
+    run.advance_to(RunState.FINALIZED)
+    finalization = Finalization(outcome, tuple(run.states), _redacted(run.redactor, detail), grants)
     try:
-        ports.runs.put(run_id, finalization)
-    except Exception as error:  # noqa: BLE001 - a store failure must not escape
+        run.ports.runs.finalize(run.trigger.key, finalization)
+    except Exception as error:  # noqa: BLE001 - return an unrecorded result on a store failure
         return Finalization(
-            outcome_for(error),
-            finalization.states,
-            _redacted(redactor, type(error).__name__),
-            finalization.grants,
+            outcome_for(error), states, _redacted(run.redactor, type(error).__name__), grants
         )
     return finalization
 
 
-def _finalize(run: _Run, outcome: Outcome, detail: str | None) -> Finalization:
-    """Advance to ``finalized`` and return the finalization that was recorded.
-
-    The grant names and the detail are redacted too: both are run-visible output, and
-    either that carries a resolved value would otherwise disclose it through the
-    record and the summary even though the redactor is armed. A name is kept only
-    when it shares no value with the run, so a record still names its grants in the
-    ordinary case.
-    """
-    run.advance_to(RunState.FINALIZED)
-    grants = tuple(run.redactor.redact(name) for name in run.grants)
-    finalization = Finalization(outcome, tuple(run.states), _redacted(run.redactor, detail), grants)
-    return _record(run.ports, run.trigger.key, finalization, run.redactor)
+def _release(run: _Run) -> None:
+    if run.lease is not None:
+        try:
+            run.ports.leases.release(run.lease)
+        except Exception as error:  # noqa: BLE001 - a failed release cannot undo finalization
+            run.emit(f"lease release failed: {_describe(error)}")
 
 
 def _walk(run: _Run, item: WorkItem) -> Outcome:
     """Walk the steps from ``configured`` to ``published``, returning the outcome."""
     request = configure(run.ports, item)
     run.advance_to(RunState.CONFIGURED)
-    deadline = prepare(run.ports, run.budget)
+    prepare(run.budget, run.config.lease_duration)
     run.advance_to(RunState.PREPARED)
-    lease()
+    held = lease(run)
+    deadline = held.acquired_at + run.budget
     run.advance_to(RunState.LEASED)
     request = grant(run, request)
     run.advance_to(RunState.GRANTED)
@@ -414,24 +357,10 @@ def _walk(run: _Run, item: WorkItem) -> Outcome:
     run.advance_to(RunState.ARTIFACT_PERSISTED)
     validate(run, item, artifact)
     run.advance_to(RunState.VALIDATED)
-    publish(run, item, artifact)
+    publish(run, item, artifact, held, deadline)
     run.advance_to(RunState.PUBLISHED)
     run.emit(f"published {run.trigger.key}")
     return Outcome.PUBLISHED
-
-
-def _stored_publish(ports: Ports, run_id: str) -> Finalization | None:
-    """Return the finalization of an already-published run, or ``None``.
-
-    The trigger key is the run's idempotency key: the side effect already happened
-    for a key that published, so a repeated invocation returns the stored record
-    instead of calling the publisher again. A run that ended any other way
-    performed no side effect and is not cached, so it can be retried.
-    """
-    stored = ports.runs.get(run_id)
-    if stored is not None and stored.outcome is Outcome.PUBLISHED:
-        return stored
-    return None
 
 
 def _redacted_stored(finalization: Finalization, redactor: Redactor) -> Finalization:
@@ -472,12 +401,6 @@ def _arm_supervisor(redactor: Redactor, config: RunConfig) -> None:
 
 
 def _try_arm_supervisor(redactor: Redactor, config: RunConfig) -> BaseException | None:
-    """Arm the supervisor value, returning the error instead of raising it.
-
-    ``None`` means the redactor carries the value, or the run has no supervisor to
-    arm. On failure, the caller still checks for a published record so the denial
-    does not overwrite it.
-    """
     try:
         _arm_supervisor(redactor, config)
     except Exception as error:  # noqa: BLE001 - the caller denies the run with it
@@ -492,55 +415,49 @@ def run(
     *,
     config: RunConfig | None = None,
     redactor: Redactor | None = None,
-) -> Finalization:
-    """Walk ``trigger`` through every state and say how the run ended.
+) -> Finalization | None:
+    """Run a newly claimed trigger or return a duplicate's stored outcome.
 
-    The trigger key is the run id the finalization is recorded under, and its
-    idempotency key: a key that already published never executes again.
-    The third positional argument is the execution ``budget`` in seconds.
-    The keyword-only ``config`` declares the run's grants and required capabilities
-    and carries its supervisor credential.
-
-    ``redactor`` is the redactor the run arms with the supervisor value it starts
-    with and every grant value it hands out. A composition root passes one in and
-    reuses it to redact the run id it prints, so the summary cannot expose a value
-    that happens to equal that identifier; the run id is the one run-visible output
-    the runtime itself never formats. A supervisor value that cannot arm the
-    redactor denies the invocation before execution. For a published key, that
-    denial carries no cached data and leaves the stored record unchanged.
+    An unfinished duplicate returns None without waiting. A storage failure
+    returns a result without the ``finalized`` state. The shared redactor can
+    also be used by the caller to redact the run id in its summary.
     """
     effective = config or RunConfig()
     shared = redactor if redactor is not None else Redactor()
     run_state = _Run(trigger=trigger, ports=ports, config=effective, budget=budget, redactor=shared)
     arm_error = _try_arm_supervisor(shared, effective)
     try:
-        stored = _stored_publish(ports, trigger.key)
-    except Exception as error:  # noqa: BLE001 - a store read failure must not escape
-        # Without the idempotency read the run cannot know whether the side effect
-        # already happened, so it fails closed rather than risk publishing twice.
+        record, created = ports.runs.begin(trigger)
+    except Exception as error:  # noqa: BLE001 - a failed begin must not start or finalize a run
         terminal_error = arm_error if arm_error is not None else error
-        return _finalize(run_state, outcome_for(terminal_error), type(terminal_error).__name__)
-    if stored is not None:
+        return Finalization(
+            outcome_for(terminal_error), (), _redacted(shared, type(terminal_error).__name__)
+        )
+    if not created:
         if arm_error is not None:
             return Finalization(outcome_for(arm_error), ())
-        return _redacted_stored(stored, shared)
+        stored = record.finalization
+        return None if stored is None else _redacted_stored(stored, shared)
+    run_state.advance_to(RunState.RECEIVED)
     if arm_error is not None:
         return _finalize(run_state, outcome_for(arm_error), type(arm_error).__name__)
-    try:
-        item = resolve(ports, trigger)
-    except Exception as error:  # noqa: BLE001 - a source failure leaves no record
-        # No record is stored by design, but the returned detail is run-visible
-        # output like any other and passes through the redactor the value armed.
-        return Finalization(Outcome.FAILED, (), _redacted(run_state.redactor, type(error).__name__))
-    run_state.advance_to(RunState.RECEIVED)
-    run_state.advance_to(RunState.RESOLVED)
+    return _run_claimed(run_state)
+
+
+def _run_claimed(run_state: _Run) -> Finalization:
     detail: str | None = None
     try:
-        verify_reference(trigger, item)
-        verify_revision(trigger, item)
+        _check_sequence(run_state)
+        item = resolve(run_state.ports, run_state.trigger)
+        run_state.advance_to(RunState.RESOLVED)
+        verify_reference(run_state.trigger, item)
+        verify_revision(run_state.trigger, item)
         outcome = _walk(run_state, item)
     except Exception as error:  # noqa: BLE001 - every escaping error maps to an outcome
         outcome = outcome_for(error)
         detail = type(error).__name__
         run_state.emit(_describe(error))
-    return _finalize(run_state, outcome, detail)
+    try:
+        return _finalize(run_state, outcome, detail)
+    finally:
+        _release(run_state)

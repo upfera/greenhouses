@@ -21,7 +21,8 @@ nothing more:
 - the publisher (`publish`);
 - the executor (`start` returning an opaque handle, `poll`, `result`, `stop`);
 - the artifact store (`put`, `get`);
-- the run-state store (`get`, `put`);
+- the run-state store (`begin`, `get`, `finalize`, `last_finalized_sequence`);
+- the lease store (`acquire`, `is_current`, `release`);
 - the clock (`now`);
 - the role contract (`build_request`, `validate`).
 
@@ -29,27 +30,13 @@ The protocols are bundled into a single `Ports` object, so the runtime is wired
 with one value rather than a long argument list. `greenhouses.fakes` implements
 every port in memory and provides the `echo` role, so the lifecycle runs offline
 and deterministically. `greenhouses.cli` is the composition root that wires the
-fakes and walks the sample run; it and the adapters yet to come are the only areas
-that may reach outside the core.
+fakes and walks the sample run. [ADR 0004](0004-run-state-ordering-and-leases.md)
+describes the SQLite implementation of both state ports, trigger idempotency, and
+how the budget and publication timeout relate to lease acquisition.
 
-The runtime polls the executor within an execution budget read from the clock, a
-single named constant `EXECUTION_BUDGET` in `greenhouses.runtime`. The loop never
-sleeps; the real wait belongs to a future executor adapter. When the budget is spent
-the runtime calls `stop` and the run ends `failed`. The deadline is checked before a
-terminal status is accepted, so a success reported at or after the deadline is not
-taken: the budget bounds the work whatever the final status says. A non-finite
-budget is rejected before the deadline is formed — `NaN` and positive infinity would
-make the deadline non-finite, so the budget would never be seen as spent and the
-loop would never end — and the run ends `failed` instead.
-
-The side effect is performed at most once per run. The run id, the trigger's
-idempotency key, is what the runtime records in the run-state store, and it is also
-what it passes to `publisher.publish`. A run that already published is returned from
-the store without executing again. When the finalization write is rejected, the
-publish record is missing, so a retry walks the lifecycle again; the publisher is
-keyed by the run id and treats a repeated call as a no-op, so the side effect is not
-repeated. `greenhouses.fakes` implements the port that way, and the contract is part
-of the protocol a real adapter must keep.
+The runtime polls without sleeping; the real wait belongs to a future executor
+adapter. When the budget is spent during polling the runtime calls `stop` and the
+run ends `failed`. A success reported at or after the deadline is not accepted.
 
 ## Consequences
 

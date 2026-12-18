@@ -30,7 +30,7 @@ class DeniedError(DomainError):
 
 
 class LeaseLostError(DomainError):
-    """The lease was lost. No producer exists yet, so only the mapping is used."""
+    """The run could not obtain or no longer holds a current lease."""
 
 
 class ArtifactError(ValueError):

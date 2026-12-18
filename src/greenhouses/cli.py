@@ -46,6 +46,8 @@ def main(argv: Sequence[str]) -> int:
     trigger = scan_trigger(sample_work_item())
     redactor = Redactor()
     finalization = run(trigger, sample_ports(), redactor=redactor)
+    if finalization is None:  # pragma: no cover - fresh stores cannot have a duplicate
+        return 1
     summary = summarize(finalization, trigger.key, redactor)
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
     return 0 if finalization.outcome is Outcome.PUBLISHED else 1

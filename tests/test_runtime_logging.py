@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Final
 
+from runtime_support import run
+
 from greenhouses.core import (
     ExecutionRequest,
     ExecutorStatus,
@@ -25,6 +27,7 @@ from greenhouses.fakes import (
     FakeClock,
     InMemoryArtifactStore,
     InMemoryExecutor,
+    InMemoryLeaseStore,
     InMemoryLog,
     InMemoryPublisher,
     InMemoryRunStateStore,
@@ -32,7 +35,6 @@ from greenhouses.fakes import (
     sample_artifact_text,
     sample_work_item,
 )
-from greenhouses.runtime import run
 
 _MARKER: Final = "SECRET-MARKER-123"
 
@@ -91,6 +93,7 @@ def _ports() -> Ports:
         runs=InMemoryRunStateStore(),
         publisher=InMemoryPublisher(),
         clock=FakeClock(),
+        leases=InMemoryLeaseStore(),
     )
 
 

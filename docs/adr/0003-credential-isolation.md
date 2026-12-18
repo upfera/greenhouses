@@ -73,7 +73,7 @@ walk path, the run-state-store write path, the failed run-state-store read and t
 failed work-item source read alike: a credential value that happens to equal a type
 name (a supervisor value of `RuntimeError`, say) becomes `***` in the returned and
 stored record, exactly as in the log line that carries it. The idempotency fast path
-is not an exception: a published replay arms the current supervisor value before
+is not an exception: a finalized replay arms the current supervisor value before
 returning the cached finalization and redacts its returned detail and grant names.
 That also arms the caller's summary redactor for a run id equal to the value; the
 stored record is not rewritten and the side effect is not repeated. If the current

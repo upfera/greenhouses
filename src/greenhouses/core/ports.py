@@ -13,8 +13,9 @@ from typing import Protocol
 from .artifacts import ResultArtifact
 from .errors import DeniedError
 from .execution import ExecutionRequest
+from .leases import Lease
 from .secrets import SecretValue
-from .work import Finalization, WorkItem, WorkItemRef
+from .work import Finalization, RunRecord, Trigger, WorkItem, WorkItemRef
 
 
 class ExecutorStatus(StrEnum):
@@ -35,15 +36,18 @@ class WorkItemSource(Protocol):
 class Publisher(Protocol):
     """Performs the side effect under the supervisor's own identity.
 
-    ``publish`` is keyed by the run id, which is the trigger's idempotency key. An
-    implementation must perform the side effect at most once per run id and treat a
-    repeated call as a no-op, so a retry after a failure that left no stored record
-    cannot repeat it. The identity is the one the supervisor resolved for the run's
-    role; the execution never chooses it.
+    The client must bound its wait by ``timeout`` seconds. The execution never
+    chooses the identity, which the supervisor resolved for the run's role.
     """
 
     def publish(
-        self, run_id: str, identity: str, item: WorkItem, artifact: ResultArtifact
+        self,
+        run_id: str,
+        identity: str,
+        item: WorkItem,
+        artifact: ResultArtifact,
+        *,
+        timeout: float,
     ) -> None: ...
 
 
@@ -75,15 +79,35 @@ class ArtifactStore(Protocol):
 
 
 class RunStateStore(Protocol):
-    """Persists a finalization by run id."""
+    """Claims trigger keys and persists terminal transitions."""
+
+    def begin(self, trigger: Trigger) -> tuple[RunRecord, bool]:
+        """Return the record and whether this call created it, atomically."""
+        ...
 
     def get(self, run_id: str) -> Finalization | None: ...
 
-    def put(self, run_id: str, finalization: Finalization) -> None: ...
+    def finalize(self, run_id: str, finalization: Finalization) -> None:
+        """Finalize an unfinished record and advance its event sequence atomically."""
+        ...
+
+    def last_finalized_sequence(self, item: WorkItemRef) -> int | None: ...
+
+
+class LeaseStore(Protocol):
+    """Coordinates time-limited, fenced ownership of work items."""
+
+    def acquire(self, trigger: Trigger, duration: float, clock: Clock) -> Lease | None:
+        """Take an absent, expired or lower-sequence lease, or return None."""
+        ...
+
+    def release(self, lease: Lease) -> None: ...
+
+    def is_current(self, lease: Lease, clock: Clock) -> bool: ...
 
 
 class Clock(Protocol):
-    """The runtime's only source of time."""
+    """Seconds on a common time base for all processes sharing a lease store."""
 
     def now(self) -> float: ...
 
@@ -137,5 +161,6 @@ class Ports:
     runs: RunStateStore
     publisher: Publisher
     clock: Clock
+    leases: LeaseStore
     secrets: SecretStore = field(default_factory=NullSecretStore)
     log: Log = field(default_factory=NullLog)

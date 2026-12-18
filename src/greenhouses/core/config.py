@@ -25,3 +25,4 @@ class RunConfig:
     capabilities: frozenset[str] = frozenset()
     supervisor: SupervisorCredential | None = None
     identity: str | None = None
+    lease_duration: float = 660.0

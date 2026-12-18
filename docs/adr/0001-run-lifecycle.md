@@ -30,23 +30,12 @@ One transition table in `greenhouses.core.states` is the only source of truth:
 - `advance` is the only way to move through the table, and the runtime calls it for
   every step.
 
-An error does not get its own state. Whatever error ends the run, the runtime maps
-it to a terminal outcome, records the run as `finalized` and returns. A failure of
-the `resolved` step itself — the work-item source read — leaves no record at all,
-because a run that never resolved a work item is not a unit of work worth keeping.
-
-Recording is part of finalization. A run-state store that rejects the finalization
-has not recorded the run, so the runtime does not return the outcome that could not
-be stored: it maps the store error through the same outcome function, keeps only its
-type name, and returns that instead. A run is therefore never reported `published`
-when its finalization was not persisted, and no store failure escapes the runtime.
-
-The trigger key is also the run's idempotency key. Before it starts any work, the
-runtime reads the run-state store for that key. A key that already published returns
-its stored finalization without executing again, so a repeated trigger cannot repeat
-the side effect. A run that ended any other way performed no side effect, so it is
-not cached and can be retried. A store that cannot be read leaves the question open,
-so the run fails closed rather than risk publishing twice.
+An error does not get its own state. The runtime maps an error to a terminal
+outcome. [ADR 0004](0004-run-state-ordering-and-leases.md) extends this decision:
+the trigger key is claimed before resolution, and finalization is a durable
+transition. A source read failure can therefore be finalized, and a duplicate
+of any claimed key does not restart the lifecycle. A failed storage write does
+not return the `finalized` state.
 
 The runtime re-reads the outside world at both ends of the run. A scan trigger's key
 is the revision the scan saw. Once the item is resolved, the runtime verifies that
@@ -66,10 +55,5 @@ against its own content and re-read before publishing.
   every other move raises, and `finalized` is a sink.
 - Adding a step means changing the table and the walk in one place, and the shape
   of the lifecycle stays visible.
-- The two steps without a port yet, `leased` and `granted`, are explicit no-op
-  functions in `greenhouses.runtime`; each is replaced in one place when its port
-  arrives.
-- The state machine is complete now, so later ports do not reshape it.
-- A run is recorded under the trigger key, the run id, so a finalization can be
-  looked up by the unit of work it belongs to, and a repeated trigger for a key that
-  already published returns that record instead of publishing again.
+- The state machine is complete now, so later ports do not reshape it. The
+  `granted` and `leased` steps use the ports described in ADRs 0003 and 0004.

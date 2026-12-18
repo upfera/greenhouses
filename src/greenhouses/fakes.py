@@ -8,20 +8,28 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from threading import Lock
 from typing import Final
 
 from greenhouses.core import (
     ARTIFACT_VERSION,
+    Clock,
     DeniedError,
     ExecutionRequest,
     ExecutorStatus,
     Finalization,
+    Lease,
     Ports,
     ResultArtifact,
+    RunRecord,
     SecretValue,
+    TransitionError,
+    Trigger,
+    TriggerSource,
     WorkItem,
     WorkItemRef,
     checked_secret,
+    lease_expiry,
     revision_of,
 )
 
@@ -75,24 +83,28 @@ class InMemoryWorkItemSource:
 
 
 class InMemoryPublisher:
-    """Records each publication once, deduplicated by run id.
-
-    The run id is the trigger's idempotency key, so a repeated publish for the same
-    key is a no-op: a retry after a store failure that left no record cannot repeat
-    the side effect. The identity each publication used is recorded separately, so a
-    test can see which identity the run resolved for its role.
-    """
+    """Records publications, supervisor identities and timeouts."""
 
     def __init__(self) -> None:
         self.published: list[tuple[WorkItem, ResultArtifact]] = []
         self.identities: list[str] = []
+        self.timeouts: list[float] = []
         self._published_keys: set[str] = set()
 
-    def publish(self, run_id: str, identity: str, item: WorkItem, artifact: ResultArtifact) -> None:
+    def publish(
+        self,
+        run_id: str,
+        identity: str,
+        item: WorkItem,
+        artifact: ResultArtifact,
+        *,
+        timeout: float,
+    ) -> None:
         if run_id in self._published_keys:
             return
         self._published_keys.add(run_id)
         self.identities.append(identity)
+        self.timeouts.append(timeout)
         self.published.append((item, artifact))
 
 
@@ -170,16 +182,79 @@ class InMemoryArtifactStore:
 
 
 class InMemoryRunStateStore:
-    """Keeps finalizations in a dictionary."""
+    """Thread-safe run records and event high-water marks for offline runs."""
 
     def __init__(self) -> None:
-        self._records: dict[str, Finalization] = {}
+        self._lock = Lock()
+        self._records: dict[str, RunRecord] = {}
+        self._sequences: dict[WorkItemRef, int] = {}
+
+    def begin(self, trigger: Trigger) -> tuple[RunRecord, bool]:
+        with self._lock:
+            record = self._records.get(trigger.key)
+            if record is not None:
+                return record, False
+            record = RunRecord(trigger)
+            self._records[trigger.key] = record
+            return record, True
 
     def get(self, run_id: str) -> Finalization | None:
-        return self._records.get(run_id)
+        with self._lock:
+            record = self._records.get(run_id)
+            return None if record is None else record.finalization
 
-    def put(self, run_id: str, finalization: Finalization) -> None:
-        self._records[run_id] = finalization
+    def finalize(self, run_id: str, finalization: Finalization) -> None:
+        with self._lock:
+            record = self._records.get(run_id)
+            if record is None or record.finalization is not None:
+                raise TransitionError("the run does not exist or is already finalized")
+            trigger = record.trigger
+            if trigger.source is TriggerSource.EVENT:
+                previous = self._sequences.get(trigger.reference, trigger.sequence)
+                self._sequences[trigger.reference] = max(previous, trigger.sequence)
+            self._records[run_id] = RunRecord(trigger, finalization)
+
+    def last_finalized_sequence(self, item: WorkItemRef) -> int | None:
+        with self._lock:
+            return self._sequences.get(item)
+
+
+class InMemoryLeaseStore:
+    """Fenced leases for offline runs sharing the same store instance."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._fences: dict[WorkItemRef, int] = {}
+        self._holders: dict[WorkItemRef, tuple[Lease, int]] = {}
+
+    def acquire(self, trigger: Trigger, duration: float, clock: Clock) -> Lease | None:
+        item = trigger.reference
+        with self._lock:
+            now = clock.now()
+            expiry = lease_expiry(now, duration)
+            holder = self._holders.get(item)
+            if holder is not None and now < holder[0].expires_at and trigger.sequence <= holder[1]:
+                return None
+            fence = self._fences.get(item, 0) + 1
+            lease = Lease(item, trigger.key, fence, now, expiry)
+            self._fences[item] = fence
+            self._holders[item] = lease, trigger.sequence
+            return lease
+
+    def release(self, lease: Lease) -> None:
+        with self._lock:
+            holder = self._holders.get(lease.item)
+            if holder is not None and holder[0].matches(lease):
+                del self._holders[lease.item]
+
+    def is_current(self, lease: Lease, clock: Clock) -> bool:
+        with self._lock:
+            holder = self._holders.get(lease.item)
+            return (
+                holder is not None
+                and holder[0].matches(lease)
+                and clock.now() < holder[0].expires_at
+            )
 
 
 class EchoRole:
@@ -214,6 +289,7 @@ def sample_ports() -> Ports:
         runs=InMemoryRunStateStore(),
         publisher=InMemoryPublisher(),
         clock=FakeClock(),
+        leases=InMemoryLeaseStore(),
         secrets=InMemorySecretStore(),
         log=InMemoryLog(),
     )
