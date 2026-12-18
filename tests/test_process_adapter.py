@@ -1,0 +1,103 @@
+"""The process owner: result, environment, arguments, timeout and failures."""
+
+from __future__ import annotations
+
+import json
+import sys
+
+import pytest
+
+from greenhouses.adapters.process import ProcessExecutor
+from greenhouses.core import (
+    ExecutionError,
+    ExecutionGrant,
+    ExecutionRequest,
+    ExecutorStatus,
+    checked_secret,
+)
+
+
+def _request(grants: dict[str, ExecutionGrant] | None = None) -> ExecutionRequest:
+    return ExecutionRequest(
+        snapshot={"ref": "1"},
+        instructions="go",
+        environment={},
+        arguments=("--extra",),
+        grants={} if grants is None else grants,
+    )
+
+
+def _reader_script() -> str:
+    return (
+        "import json, os, sys\n"
+        "document = {'argv': sys.argv[1:], 'env': dict(os.environ), 'stdin': sys.stdin.read()}\n"
+        "print(json.dumps(document))\n"
+    )
+
+
+def test_process_executor_rejects_an_empty_command() -> None:
+    with pytest.raises(ValueError):
+        ProcessExecutor([], timeout=1.0)
+
+
+def test_process_executor_reports_success_and_passes_only_allowed_environment() -> None:
+    executor = ProcessExecutor(
+        [sys.executable, "-c", _reader_script()],
+        timeout=5.0,
+        env_names=["ALLOWED", "MISSING"],
+        base_env={"PATH": "/bin", "ALLOWED": "yes", "SECRET": "hidden"},
+    )
+    grant = ExecutionGrant("token", "run", checked_secret("grant-value-123"))
+    request = _request(grants={"token": grant})
+    handle = executor.start(request)
+    assert executor.capabilities() == frozenset()
+    assert executor.poll(handle) is ExecutorStatus.SUCCEEDED
+    document = json.loads(executor.result(handle))
+    assert document["argv"] == ["--extra"]
+    # A Python child may add LC_CTYPE for locale coercion; nothing else is passed.
+    assert set(document["env"]) - {"LC_CTYPE"} == {"PATH", "ALLOWED"}
+    sent = json.loads(document["stdin"])
+    assert sent["snapshot"] == {"ref": "1"}
+    assert sent["instructions"] == "go"
+    assert sent["arguments"] == ["--extra"]
+    assert sent["grants"] == {"token": "grant-value-123"}
+    executor.stop(handle)
+
+
+def test_process_executor_uses_parent_environment_when_none_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GH_ALLOWED", "present")
+    executor = ProcessExecutor(
+        [sys.executable, "-c", _reader_script()],
+        timeout=5.0,
+        env_names=["GH_ALLOWED"],
+    )
+    handle = executor.start(_request())
+    document = json.loads(executor.result(handle))
+    assert document["env"]["GH_ALLOWED"] == "present"
+    assert "PATH" in document["env"]
+
+
+def test_process_executor_nonzero_exit_is_failed() -> None:
+    executor = ProcessExecutor(
+        [sys.executable, "-c", "import sys; sys.exit(3)"],
+        timeout=5.0,
+        base_env={},
+    )
+    handle = executor.start(_request())
+    assert executor.poll(handle) is ExecutorStatus.FAILED
+    with pytest.raises(ExecutionError):
+        executor.result(handle)
+
+
+def test_process_executor_timeout_kills_the_process_and_is_failed() -> None:
+    executor = ProcessExecutor(
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+        timeout=0.1,
+        base_env={},
+    )
+    handle = executor.start(_request())
+    assert executor.poll(handle) is ExecutorStatus.FAILED
+    with pytest.raises(ExecutionError):
+        executor.result(handle)

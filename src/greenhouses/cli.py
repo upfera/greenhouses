@@ -1,22 +1,199 @@
-"""The composition root: wire the offline sample and run the lifecycle.
+"""The composition root: the offline sample and the triage scan command.
 
 ``greenhouses run`` builds the fixed sample work item, wires the in-memory ports,
-walks the run through every state and prints a JSON summary. It exits ``0`` only
-when the outcome is ``published``.
+walks the run through every state and prints a JSON summary. ``greenhouses triage
+scan --config <path>`` reads one TOML configuration, authenticates the GitHub App,
+scans the repository's open issues and prints one outcome line per issue.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import sys
+import time
+import tomllib
 from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
-from greenhouses.core import Finalization, Outcome, Redactor, scan_trigger
-from greenhouses.fakes import sample_ports, sample_work_item
+from greenhouses.adapters import http
+from greenhouses.adapters.github import GitHubProvider, HttpRequest
+from greenhouses.adapters.process import ProcessExecutor
+from greenhouses.adapters.sqlite import SQLiteStore
+from greenhouses.core import (
+    Clock,
+    Executor,
+    Finalization,
+    Outcome,
+    Ports,
+    Redactor,
+    RunConfig,
+    SupervisorCredential,
+    checked_secret,
+    scan_trigger,
+)
+from greenhouses.fakes import InMemoryArtifactStore, sample_ports, sample_work_item
+from greenhouses.roles.triage import ROLE as TRIAGE_ROLE
+from greenhouses.roles.triage import TriageRole
 from greenhouses.runtime import run
 
-_USAGE: Final = "usage: greenhouses run"
+_USAGE: Final = "usage: greenhouses run | greenhouses triage scan --config <path>"
+_CONFIG_KEYS: Final = frozenset(
+    {
+        "repository",
+        "app_id",
+        "private_key_path",
+        "state_path",
+        "executor_command",
+        "executor_timeout_seconds",
+        "executor_env",
+    }
+)
+
+
+@dataclass(frozen=True)
+class TriageConfig:
+    """The validated triage scan configuration."""
+
+    repository: str
+    app_id: str
+    private_key_path: str
+    state_path: str
+    executor_command: tuple[str, ...]
+    executor_timeout_seconds: float
+    executor_env: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ScanLine:
+    """One issue's outcome line."""
+
+    reference: str
+    outcome: str
+    action: str | None = None
+
+    def render(self) -> str:
+        suffix = "" if self.action is None else f" {self.action}"
+        return f"issue {self.reference}: {self.outcome}{suffix}"
+
+
+class _SystemClock:
+    def now(self) -> float:
+        return time.time()
+
+
+def _require_string(data: dict[str, object], key: str) -> str:
+    value = data[key]
+    if not isinstance(value, str):
+        raise ValueError(f"configuration key {key!r} must be a string")
+    return value
+
+
+def _string_list(data: dict[str, object], key: str) -> tuple[str, ...]:
+    value = data[key]
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"configuration key {key!r} must be a list of strings")
+    return tuple(value)
+
+
+def _positive_number(data: dict[str, object], key: str) -> float:
+    value = data[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"configuration key {key!r} must be a number")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError(f"configuration key {key!r} must be finite and positive")
+    return number
+
+
+def load_config(path: str | Path) -> TriageConfig:
+    """Read and validate one TOML scan configuration, naming any offending key."""
+    with Path(path).open("rb") as handle:
+        data = tomllib.load(handle)
+    unknown = sorted(set(data) - _CONFIG_KEYS)
+    if unknown:
+        raise ValueError(f"unknown configuration key {unknown[0]!r}")
+    missing = sorted(_CONFIG_KEYS - set(data))
+    if missing:
+        raise ValueError(f"missing configuration key {missing[0]!r}")
+    app_id = data["app_id"]
+    if isinstance(app_id, bool) or not isinstance(app_id, (str, int)):
+        raise ValueError("configuration key 'app_id' must be a string or integer")
+    command = _string_list(data, "executor_command")
+    if not command:
+        raise ValueError("configuration key 'executor_command' must not be empty")
+    return TriageConfig(
+        repository=_require_string(data, "repository"),
+        app_id=str(app_id),
+        private_key_path=_require_string(data, "private_key_path"),
+        state_path=_require_string(data, "state_path"),
+        executor_command=command,
+        executor_timeout_seconds=_positive_number(data, "executor_timeout_seconds"),
+        executor_env=_string_list(data, "executor_env"),
+    )
+
+
+def scan_triage(
+    config: TriageConfig,
+    *,
+    http_request: HttpRequest | None = None,
+    executor: Executor | None = None,
+    clock: Clock | None = None,
+) -> list[ScanLine]:
+    """Scan every open issue of the configured repository and return its lines."""
+    private_key = checked_secret(Path(config.private_key_path).read_text(encoding="utf-8"))
+    request: HttpRequest = http.request if http_request is None else http_request
+    provider = GitHubProvider(
+        repository=config.repository,
+        app_id=config.app_id,
+        private_key=private_key,
+        request=request,
+    )
+    token = provider.authenticate()
+    redactor = Redactor([token])
+    supervisor = SupervisorCredential(
+        name="github-app",
+        value=private_key,
+        path=config.private_key_path,
+        identities={TRIAGE_ROLE: provider.bot_login},
+    )
+    store = SQLiteStore(config.state_path)
+    resolved_clock: Clock = _SystemClock() if clock is None else clock
+    resolved_executor = (
+        ProcessExecutor(
+            config.executor_command,
+            timeout=config.executor_timeout_seconds,
+            env_names=config.executor_env,
+        )
+        if executor is None
+        else executor
+    )
+    budget = config.executor_timeout_seconds + 1.0
+    run_config = RunConfig(supervisor=supervisor, lease_duration=budget + 60.0)
+    artifacts = InMemoryArtifactStore()
+    lines: list[ScanLine] = []
+    for item in provider.list_open_issues():
+        ports = Ports(
+            source=provider,
+            role=TriageRole(),
+            executor=resolved_executor,
+            artifacts=artifacts,
+            runs=store,
+            publisher=provider,
+            clock=resolved_clock,
+            leases=store,
+        )
+        finalization = run(scan_trigger(item), ports, budget, config=run_config, redactor=redactor)
+        if finalization is None:  # pragma: no cover - an unfinished duplicate is not final
+            lines.append(ScanLine(item.reference.id, Outcome.FAILED.value))
+            continue
+        action = (
+            provider.comment_action(item) if finalization.outcome is Outcome.PUBLISHED else None
+        )
+        lines.append(ScanLine(item.reference.id, finalization.outcome.value, action))
+    return lines
 
 
 def summarize(
@@ -38,16 +215,35 @@ def summarize(
     }
 
 
+def _config_path(argv: Sequence[str]) -> str | None:
+    if len(argv) == 4 and list(argv[:3]) == ["triage", "scan", "--config"]:
+        return argv[3]
+    if len(argv) == 3 and list(argv[:2]) == ["triage", "scan"] and argv[2].startswith("--config="):
+        return argv[2].removeprefix("--config=")
+    return None
+
+
 def main(argv: Sequence[str]) -> int:
     """Run the command in ``argv`` and return the process exit code."""
-    if list(argv) != ["run"]:
+    if list(argv) == ["run"]:
+        trigger = scan_trigger(sample_work_item())
+        redactor = Redactor()
+        finalization = run(trigger, sample_ports(), redactor=redactor)
+        if finalization is None:  # pragma: no cover - fresh stores cannot have a duplicate
+            return 1
+        summary = summarize(finalization, trigger.key, redactor)
+        print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+        return 0 if finalization.outcome is Outcome.PUBLISHED else 1
+    config_path = _config_path(argv)
+    if config_path is None:
         print(_USAGE, file=sys.stderr)
         return 2
-    trigger = scan_trigger(sample_work_item())
-    redactor = Redactor()
-    finalization = run(trigger, sample_ports(), redactor=redactor)
-    if finalization is None:  # pragma: no cover - fresh stores cannot have a duplicate
-        return 1
-    summary = summarize(finalization, trigger.key, redactor)
-    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
-    return 0 if finalization.outcome is Outcome.PUBLISHED else 1
+    try:
+        config = load_config(config_path)
+    except (OSError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    lines = scan_triage(config)
+    for line in lines:
+        print(line.render())
+    return 1 if any(line.outcome == Outcome.FAILED.value for line in lines) else 0

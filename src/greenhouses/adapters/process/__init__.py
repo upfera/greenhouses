@@ -1,0 +1,105 @@
+"""The one process owner: a local executor with a timeout and a minimal environment.
+
+The process receives the ``ExecutionRequest`` as JSON on stdin and writes its
+result artifact to stdout. Its environment contains only ``PATH`` and the variable
+names the operator allowed; its arguments are the configured command.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Final
+
+from greenhouses.core import ExecutionError, ExecutionRequest, ExecutorStatus
+
+# ``PATH`` is always passed so the configured command can be found.
+_PASSTHROUGH_ALWAYS: Final = ("PATH",)
+
+
+@dataclass
+class _Handle:
+    """The completed process state the runtime polls."""
+
+    status: ExecutorStatus
+    output: str
+
+
+def _request_document(request: ExecutionRequest) -> dict[str, object]:
+    return {
+        "snapshot": dict(request.snapshot),
+        "instructions": request.instructions,
+        "environment": dict(request.environment),
+        "arguments": list(request.arguments),
+        "grants": {name: grant.value.reveal() for name, grant in sorted(request.grants.items())},
+    }
+
+
+def _environment(base: Mapping[str, str], names: Sequence[str]) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for name in (*_PASSTHROUGH_ALWAYS, *names):
+        if name in base:
+            result[name] = base[name]
+    return result
+
+
+class ProcessExecutor:
+    """Starts one local process per execution and enforces its timeout."""
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        *,
+        timeout: float,
+        env_names: Sequence[str] = (),
+        base_env: Mapping[str, str] | None = None,
+    ) -> None:
+        if not command:
+            raise ValueError("the executor command must not be empty")
+        self._command = tuple(command)
+        self._timeout = timeout
+        self._env_names = tuple(env_names)
+        self._base_env = dict(os.environ if base_env is None else base_env)
+        self._handles: dict[str, _Handle] = {}
+
+    def capabilities(self) -> frozenset[str]:
+        return frozenset()
+
+    def start(self, request: ExecutionRequest) -> str:
+        payload = json.dumps(_request_document(request), sort_keys=True, separators=(",", ":"))
+        environment = _environment(self._base_env, self._env_names)
+        process = subprocess.Popen(  # noqa: S603 - the command is the operator's configuration
+            [*self._command, *request.arguments],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=environment,
+        )
+        handle = str(len(self._handles) + 1)
+        try:
+            stdout, _ = process.communicate(payload, timeout=self._timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            self._handles[handle] = _Handle(ExecutorStatus.FAILED, "")
+            return handle
+        succeeded = process.returncode == 0
+        status = ExecutorStatus.SUCCEEDED if succeeded else ExecutorStatus.FAILED
+        self._handles[handle] = _Handle(status, stdout if succeeded else "")
+        return handle
+
+    def poll(self, handle: str) -> ExecutorStatus:
+        return self._handles[handle].status
+
+    def result(self, handle: str) -> str:
+        state = self._handles[handle]
+        if state.status is not ExecutorStatus.SUCCEEDED:
+            raise ExecutionError("the executor ended without a result")
+        return state.output
+
+    def stop(self, handle: str) -> None:
+        return None
