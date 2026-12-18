@@ -1,0 +1,135 @@
+"""Configuration loading and the triage command-line wiring."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from triage_support import BASE_CONFIG, toml_text
+
+from greenhouses import cli
+from greenhouses.cli import ScanLine, TriageConfig, load_config
+
+
+def _write(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "triage.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_load_config_reads_every_key(tmp_path: Path) -> None:
+    config = load_config(_write(tmp_path, toml_text()))
+    assert config == TriageConfig(
+        repository="owner/repo",
+        app_id="12345",
+        private_key_path="/etc/greenhouses/app.pem",
+        state_path="/var/lib/greenhouses/state.sqlite3",
+        executor_command=("/usr/bin/executor",),
+        executor_timeout_seconds=30.0,
+        executor_env=("HOME", "LANG"),
+    )
+
+
+def test_load_config_accepts_a_string_app_id(tmp_path: Path) -> None:
+    values = {**BASE_CONFIG, "app_id": "abc"}
+    assert load_config(_write(tmp_path, toml_text(values))).app_id == "abc"
+
+
+def test_unknown_key_fails_with_the_key_named(tmp_path: Path) -> None:
+    values = {**BASE_CONFIG, "mystery": "value"}
+    with pytest.raises(ValueError, match="'mystery'"):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
+def test_missing_key_fails_with_the_key_named(tmp_path: Path) -> None:
+    values = {key: value for key, value in BASE_CONFIG.items() if key != "repository"}
+    with pytest.raises(ValueError, match="'repository'"):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "needle"),
+    [
+        ("app_id", True, "app_id"),
+        ("app_id", 1.5, "app_id"),
+        ("repository", 5, "repository"),
+        ("private_key_path", 5, "private_key_path"),
+        ("state_path", 5, "state_path"),
+        ("executor_command", "run", "executor_command"),
+        ("executor_command", [1], "executor_command"),
+        ("executor_command", [], "not be empty"),
+        ("executor_env", "HOME", "executor_env"),
+        ("executor_env", [1], "executor_env"),
+        ("executor_timeout_seconds", "fast", "number"),
+        ("executor_timeout_seconds", True, "number"),
+        ("executor_timeout_seconds", 0, "finite and positive"),
+        ("executor_timeout_seconds", float("nan"), "finite and positive"),
+        ("executor_timeout_seconds", float("inf"), "finite and positive"),
+    ],
+)
+def test_invalid_config_value_names_the_key(
+    tmp_path: Path, key: str, value: object, needle: str
+) -> None:
+    values = {**BASE_CONFIG, key: value}
+    with pytest.raises(ValueError, match=needle):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
+def test_main_triage_scan_prints_lines_and_exits_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write(tmp_path, toml_text())
+    seen: list[TriageConfig] = []
+
+    def fake_scan(config: TriageConfig) -> list[ScanLine]:
+        seen.append(config)
+        return [
+            ScanLine("1", "published", "created"),
+            ScanLine("2", "stale"),
+        ]
+
+    monkeypatch.setattr(cli, "scan_triage", fake_scan)
+    assert cli.main(["triage", "scan", "--config", str(path)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["issue 1: published created", "issue 2: stale"]
+    assert seen[0].repository == "owner/repo"
+
+
+def test_main_triage_scan_accepts_equals_config_and_exits_nonzero_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write(tmp_path, toml_text())
+    monkeypatch.setattr(
+        cli,
+        "scan_triage",
+        lambda config: [ScanLine("1", "failed"), ScanLine("2", "published", "updated")],
+    )
+    assert cli.main(["triage", "scan", f"--config={path}"]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "issue 1: failed",
+        "issue 2: published updated",
+    ]
+
+
+def test_main_unknown_triage_arguments_print_usage(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["triage", "scan", "--config"]) == 2
+    assert cli.main(["triage", "scan", "--other", "x"]) == 2
+    assert "usage" in capsys.readouterr().err
+
+
+def test_main_bad_config_exits_two_with_the_key_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    values = {**BASE_CONFIG, "surprise": 1}
+    path = _write(tmp_path, toml_text(values))
+    assert cli.main(["triage", "scan", "--config", str(path)]) == 2
+    assert "surprise" in capsys.readouterr().err
+
+
+def test_main_missing_config_file_exits_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["triage", "scan", "--config", str(tmp_path / "missing.toml")]) == 2
+    assert capsys.readouterr().err

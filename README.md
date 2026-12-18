@@ -1,8 +1,5 @@
 # greenhouses
 
-> **Not yet implemented.** This repository is being built from scratch, one issue
-> at a time, and nothing here proves anything about automations yet.
-
 Greenhouses intends to be a vendor-neutral platform for supervised automations.
 The work happens in an isolated execution that holds no credential and no power
 to publish; a trusted supervisor then re-reads the current state of the outside
@@ -13,18 +10,178 @@ decisions can be trusted even though the work runs somewhere untrusted.
 
 ## Status
 
-The first vertical slice exists: the domain types, the run lifecycle as a closed
-state machine, the ports the lifecycle consumes and their in-memory
-implementations, the `echo` role, and an offline `greenhouses run` command that
-walks one built-in sample work item. The `greenhouses.core` subpackage holds the
-decisions and `greenhouses.fakes` implements every port in memory. The credential
-boundary is part of the core: supervisor credentials and run-scoped execution
-grants are different types, the `granted` step resolves exactly the grants a run
-declared, an execution receives one typed `ExecutionRequest`, and the run-visible
-output is redacted. `greenhouses.adapters.sqlite` provides durable run state and
-fenced leases across processes sharing one database file. The offline command
-still uses the in-memory stores. There is no real vendor call or secret store, no role other than `echo`,
-and no scheduling or webhook yet.
+The first real workflow exists: `greenhouses triage scan --config <path>` scans
+every open issue of one GitHub repository, runs a local executor without any
+GitHub credential, re-reads the issue before publishing, and creates or edits one
+App-authored managed comment per issue revision. The `greenhouses.core` subpackage
+holds the lifecycle, ports and credential boundary, `greenhouses.fakes` implements
+every port in memory (including a fake GitHub transport and a scripted executor),
+`greenhouses.adapters.sqlite` provides durable run state and fenced leases, and
+`greenhouses.roles.triage` holds the first role. `greenhouses.adapters.http` and
+`greenhouses.adapters.process` are the only owners of HTTP and processes, and
+`greenhouses.adapters.github` uses the HTTP owner for App authentication, issue
+reads, pagination and comment writes. The HTTP owner makes one request per call
+with a mandatory timeout, never retries and never follows redirects, so an
+authenticated request is not replayed to another origin.
+
+The offline `greenhouses run` command still walks one built-in sample work item
+through the `echo` role with in-memory ports. There is no hosted executor, no
+scheduling or webhook built in, no secret store, and no role other than `echo` and
+`triage` yet.
+
+## Triage scan
+
+### GitHub App permissions
+
+Create a GitHub App installed on the repository and grant it these repository
+permissions:
+
+- **Issues: read and write** — read open issues and comments, create and edit the
+  managed comment.
+- **Metadata: read** — mandatory for every GitHub App installation.
+
+Nothing else is needed: the scan never reads contents, never touches pull request
+reviews, and labels no issues. Give the App its private key (PEM file) and use its
+App ID and the repository in `owner/name` form.
+
+### Configuration
+
+The configuration is TOML read with `tomllib`. Every key is required, an unknown
+key fails with the key named, and `executor_timeout_seconds` must be finite and
+positive.
+
+```toml
+repository = "owner/name"
+app_id = "12345"
+private_key_path = "/etc/greenhouses/triage.pem"
+state_path = "/var/lib/greenhouses/triage.sqlite3"
+executor_command = ["/opt/greenhouses/triage-executor"]
+executor_timeout_seconds = 120
+executor_env = ["LANG"]
+```
+
+- `repository` — the single GitHub repository to scan.
+- `app_id` — the GitHub App ID (string or integer).
+- `private_key_path` — path to the App private key PEM file. It never reaches the
+  executor.
+- `state_path` — SQLite file holding durable run state and fenced leases.
+- `executor_command` — the local executor command as a list of strings. The
+  executor's effective arguments are this command followed by any request arguments;
+  if any argument or any part of the request sent on stdin contains the App key, its
+  path or the installation token, the executor is not started and that issue ends
+  `failed`.
+- `executor_timeout_seconds` — the executor timeout for one issue.
+- `executor_env` — names of parent environment variables passed to the executor;
+  the executor receives `PATH` and exactly these names, nothing else. Any entry
+  whose name or value contains the App key, its path or the installation token is
+  omitted from the child environment.
+
+### Command and outcomes
+
+```sh
+python -m greenhouses triage scan --config /etc/greenhouses/triage.toml
+```
+
+The scan authenticates the App (RS256 JWT signed with the App key, exchanged for
+an installation token), lists every open issue across pages (skipping pull
+requests), and runs each issue as a core run. It prints one line per issue:
+
+```text
+issue 15: published created
+issue 16: stale
+issue 17: failed
+```
+
+Outcomes are the core's terminal outcomes (`published`, `stale`, `superseded`,
+`denied`, `failed`, `lease-lost`); a `published` line also says `created` or
+`updated`. The command exits non-zero if any issue ended `failed`.
+
+The executor holds no GitHub credential. It receives the request as JSON on stdin:
+
+```json
+{
+  "snapshot": {
+    "title": "Triage open issues of one repository",
+    "state": "open",
+    "labels": "agent-ready",
+    "body": "...",
+    "ref": "15",
+    "revision": "<sha256 of canonical snapshot content>"
+  },
+  "instructions": "",
+  "environment": {},
+  "arguments": [],
+  "grants": {}
+}
+```
+
+It writes a version `"1"` result artifact as JSON on stdout:
+
+```json
+{
+  "version": "1",
+  "summary": "triage",
+  "content": {
+    "ref": "15",
+    "revision": "<the revision from the snapshot>",
+    "comment": "The triage comment text."
+  }
+}
+```
+
+A malformed artifact, or one naming another work item or revision, ends that issue
+`failed` and publishes nothing. A timeout or non-zero exit also ends that issue
+`failed` without publishing, and the scan continues with the remaining issues.
+
+Before publishing, the issue is read again. If it was closed or its content
+revision changed since the snapshot, the run ends `stale` and nothing is written.
+The managed comment carries the hidden marker
+`<!-- greenhouses:triage ref=<ref> revision=<revision> fence=<fence> -->`. Only a
+comment authored by the App's bot user counts as managed; a marker in someone
+else's comment is ignored. The comment is created once and then edited in place,
+and a scan of an unchanged issue is a duplicate trigger that writes nothing. If
+an issue returns to a previously seen revision after the managed comment moved to
+another revision, the scan runs that revision again as a distinct occurrence and
+edits the same comment back to the issue's current revision; the publication key
+stays the operation, reference and revision, so the effect remains deduplicated.
+
+### Timer example
+
+Run the scan from a systemd timer:
+
+```ini
+# /etc/systemd/system/greenhouses-triage.service
+[Unit]
+Description=Greenhouses triage scan
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/var/lib/greenhouses
+ExecStart=/usr/bin/python -m greenhouses triage scan --config /etc/greenhouses/triage.toml
+```
+
+```ini
+# /etc/systemd/system/greenhouses-triage.timer
+[Unit]
+Description=Run the Greenhouses triage scan every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Enable it with `systemctl enable --now greenhouses-triage.timer`. The equivalent
+cron entry is:
+
+```cron
+*/15 * * * * cd /var/lib/greenhouses && /usr/bin/python -m greenhouses triage scan --config /etc/greenhouses/triage.toml
+```
 
 The lifecycle, its transition table, the port boundaries, the credential
 boundary, durable leases and publication idempotency are recorded in
@@ -60,7 +217,11 @@ clock with a common time base across processes.
 - Each finalized event updates the item's sequence high-water mark in the same
   transaction as its outcome. A distinct event at or below that mark is superseded.
   Scans instead use the item reference and revision as their key and start at
-  sequence zero; a changed revision is new work, independent of the event mark.
+  sequence zero; a changed revision is new work, independent of the event mark. A
+  scan that must run a previously seen revision again (for example, to converge an
+  external effect that moved on) supplies a non-empty occurrence identity in the
+  trigger, giving that occurrence its own durable claim while the trigger still
+  names the same revision and the publication key is unchanged.
 - A higher sequence can take over a live lease. Ownership is checked by run ID and
   fence immediately before publication. The execution budget starts at acquisition,
   must be shorter than the lease duration, and bounds the publisher client's wait.

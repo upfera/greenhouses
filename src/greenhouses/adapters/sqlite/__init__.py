@@ -27,7 +27,7 @@ from greenhouses.core import (
 _SCHEMA: Final = """
 CREATE TABLE IF NOT EXISTS runs (
     key TEXT PRIMARY KEY, item TEXT NOT NULL, sequence INTEGER NOT NULL,
-    source TEXT NOT NULL, finalization TEXT
+    source TEXT NOT NULL, occurrence TEXT NOT NULL DEFAULT '', finalization TEXT
 );
 CREATE TABLE IF NOT EXISTS finalized_sequences (item TEXT PRIMARY KEY, sequence INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS leases (
@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS leases (
     sequence INTEGER NOT NULL, expiry REAL NOT NULL
 );
 """
+
+
+def _migrate(db: sqlite3.Connection) -> None:
+    columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+    if "occurrence" not in columns:
+        db.execute("ALTER TABLE runs ADD COLUMN occurrence TEXT NOT NULL DEFAULT ''")
 
 
 def _decode(text: str | None) -> Finalization | None:
@@ -54,8 +60,9 @@ class SQLiteStore:
 
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path).resolve()
-        with closing(sqlite3.connect(self._path)) as db:
+        with closing(sqlite3.connect(self._path)) as db, db:
             db.executescript(_SCHEMA)
+            _migrate(db)
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
@@ -66,16 +73,24 @@ class SQLiteStore:
     def begin(self, trigger: Trigger) -> tuple[RunRecord, bool]:
         with self._write() as db:
             row = db.execute(
-                "SELECT item, sequence, source, finalization FROM runs WHERE key = ?",
+                "SELECT item, sequence, source, occurrence, finalization FROM runs WHERE key = ?",
                 (trigger.key,),
             ).fetchone()
             if row is not None:
-                item, sequence, source, finalization = row
-                original = Trigger(trigger.key, WorkItemRef(item), sequence, TriggerSource(source))
+                item, sequence, source, occurrence, finalization = row
+                original = Trigger(
+                    trigger.key, WorkItemRef(item), sequence, TriggerSource(source), occurrence
+                )
                 return RunRecord(original, _decode(finalization)), False
             db.execute(
-                "INSERT INTO runs (key, item, sequence, source) VALUES (?, ?, ?, ?)",
-                (trigger.key, trigger.reference.id, trigger.sequence, trigger.source),
+                "INSERT INTO runs (key, item, sequence, source, occurrence) VALUES (?, ?, ?, ?, ?)",
+                (
+                    trigger.key,
+                    trigger.reference.id,
+                    trigger.sequence,
+                    trigger.source,
+                    trigger.occurrence,
+                ),
             )
             return RunRecord(trigger), True
 
@@ -112,13 +127,15 @@ class SQLiteStore:
     def unfinished(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
         with closing(sqlite3.connect(self._path)) as db:
             rows = db.execute(
-                "SELECT key, item, sequence, source FROM runs WHERE item = ? "
+                "SELECT key, item, sequence, source, occurrence FROM runs WHERE item = ? "
                 "AND finalization IS NULL ORDER BY sequence, key",
                 (item.id,),
             ).fetchall()
         return tuple(
-            RunRecord(Trigger(key, WorkItemRef(item_id), sequence, TriggerSource(source)))
-            for key, item_id, sequence, source in rows
+            RunRecord(
+                Trigger(key, WorkItemRef(item_id), sequence, TriggerSource(source), occurrence)
+            )
+            for key, item_id, sequence, source, occurrence in rows
         )
 
     def acquire(self, trigger: Trigger, duration: float, clock: Clock) -> Lease | None:

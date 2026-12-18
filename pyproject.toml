@@ -8,7 +8,9 @@ version = "0.1.0"
 description = "A vendor-neutral platform for supervised automations."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pyjwt[crypto]>=2.15.1",
+]
 
 [dependency-groups]
 test = ["pytest", "pytest-cov"]

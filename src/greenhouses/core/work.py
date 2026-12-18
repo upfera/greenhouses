@@ -40,12 +40,18 @@ class TriggerSource(StrEnum):
 
 @dataclass(frozen=True)
 class Trigger:
-    """A unit of work to run, with an idempotency key, a sequence and a source."""
+    """A unit of work to run, with an idempotency key, a sequence and a source.
+
+    A scan trigger also records the occurrence identity that differentiates two
+    runs of the same scanned revision, so the runtime can recompute the key it
+    was claimed with while still rejecting a changed revision.
+    """
 
     key: str
     reference: WorkItemRef
     sequence: int
     source: TriggerSource
+    occurrence: str = ""
 
 
 @dataclass(frozen=True)

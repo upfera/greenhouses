@@ -7,7 +7,7 @@ sample work item and the echo artifact are fixed, so an offline run is reproduci
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from threading import Lock
 from typing import Final
 
@@ -15,6 +15,7 @@ from greenhouses.core import (
     ARTIFACT_VERSION,
     Clock,
     DeniedError,
+    ExecutionError,
     ExecutionRequest,
     ExecutorStatus,
     Finalization,
@@ -35,6 +36,9 @@ from greenhouses.core import (
     publication_key,
     revision_of,
 )
+
+from .github import FakeGitHub as FakeGitHub
+from .github import FakeHttpResponse as FakeHttpResponse
 
 SAMPLE_REFERENCE: Final = WorkItemRef("greenhouses-sample")
 SAMPLE_CONTENT: Final = {"message": "hello from greenhouses"}
@@ -385,3 +389,65 @@ def sample_ports() -> Ports:
         secrets=InMemorySecretStore(),
         log=InMemoryLog(),
     )
+
+
+def triage_artifact_text(ref: str, revision: str, comment: str) -> str:
+    """Return a triage artifact text mapping the reference, revision and comment."""
+    document = {
+        "version": ARTIFACT_VERSION,
+        "summary": "triage",
+        "content": {"ref": ref, "revision": revision, "comment": comment},
+    }
+    return json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+
+class FakeExecutor:
+    """A scripted executor keyed by the work-item reference in the snapshot.
+
+    Each reference produces a valid triage artifact unless an explicit artifact
+    text is given; references in ``failures`` end ``FAILED``. An optional
+    ``on_start`` hook runs when the execution starts, so a test can edit or close
+    an issue while the execution is in flight.
+    """
+
+    def __init__(
+        self,
+        artifacts: Mapping[str, str] | None = None,
+        failures: Iterable[str] = (),
+        on_start: Callable[[ExecutionRequest], None] | None = None,
+    ) -> None:
+        self._artifacts = dict(artifacts or {})
+        self._failures = frozenset(failures)
+        self._on_start = on_start
+        self.requests: list[ExecutionRequest] = []
+        self._handles: dict[str, tuple[ExecutorStatus, str]] = {}
+
+    def capabilities(self) -> frozenset[str]:
+        return frozenset()
+
+    def start(self, request: ExecutionRequest) -> str:
+        self.requests.append(request)
+        if self._on_start is not None:
+            self._on_start(request)
+        handle = str(len(self._handles) + 1)
+        ref = str(request.snapshot.get("ref", ""))
+        if ref in self._failures:
+            self._handles[handle] = (ExecutorStatus.FAILED, "")
+            return handle
+        revision = str(request.snapshot.get("revision", ""))
+        default = triage_artifact_text(ref, revision, f"Triage comment for issue {ref}.")
+        output = self._artifacts.get(ref, default)
+        self._handles[handle] = (ExecutorStatus.SUCCEEDED, output)
+        return handle
+
+    def poll(self, handle: str) -> ExecutorStatus:
+        return self._handles[handle][0]
+
+    def result(self, handle: str) -> str:
+        status, output = self._handles[handle]
+        if status is not ExecutorStatus.SUCCEEDED:
+            raise ExecutionError("the fake executor ended without a result")
+        return output
+
+    def stop(self, handle: str) -> None:
+        return None

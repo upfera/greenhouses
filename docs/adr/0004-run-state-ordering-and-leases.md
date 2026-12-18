@@ -24,7 +24,11 @@ record and takes the maximum of the previous mark and that event's sequence in
 one transaction. Any terminal outcome, including `failed`, participates. A late
 finalization can record its own outcome but cannot lower the mark or replace an
 already finalized record. Scans are revision-idempotent and use sequence zero;
-they neither consult nor change the event mark. They still need a lease.
+they neither consult nor change the event mark. A scan that must execute a
+previously finalized revision again carries a distinct occurrence identity in
+its trigger key while still naming the same revision, so the earlier claim is
+not returned as a duplicate and the publication key stays revision-stable. They
+still need a lease.
 
 **Fence per item.** A strictly higher sequence can replace a live lease without
 waiting. Same- or lower-sequence runs must wait for release or expiry (there is no

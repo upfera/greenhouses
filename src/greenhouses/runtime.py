@@ -107,7 +107,10 @@ def verify_revision(trigger: Trigger, item: WorkItem) -> None:
     """
     if item.revision != revision_of(item.content):
         raise StaleError("the work item's revision does not describe its content")
-    if trigger.source is TriggerSource.SCAN and scan_trigger(item).key != trigger.key:
+    if (
+        trigger.source is TriggerSource.SCAN
+        and scan_trigger(item, occurrence=trigger.occurrence).key != trigger.key
+    ):
         raise StaleError("the work item changed since it was scanned")
 
 

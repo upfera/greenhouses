@@ -196,6 +196,31 @@ def test_event_item_rewritten_under_the_same_revision_ends_stale() -> None:
     assert publisher.published == []
 
 
+def test_scan_occurrence_trigger_verifies_its_revision_and_publishes() -> None:
+    publisher = InMemoryPublisher()
+    runs = InMemoryRunStateStore()
+    ports = replace(_ports(), publisher=publisher, runs=runs)
+    trigger = scan_trigger(sample_work_item(), occurrence="fence-2")
+    finalization = run(trigger, ports)
+    assert finalization.outcome is Outcome.PUBLISHED
+    assert runs.get(trigger.key) == finalization
+    assert len(publisher.published) == 1
+
+
+def test_changed_item_still_ends_an_occurrence_trigger_stale() -> None:
+    scanned = sample_work_item()
+    publisher = InMemoryPublisher()
+    ports = replace(
+        _ports(),
+        source=_ChangingSource(scanned, _changed_item()),
+        publisher=publisher,
+    )
+    finalization = run(scan_trigger(scanned, occurrence="fence-2"), ports)
+    assert finalization.outcome is Outcome.STALE
+    assert finalization.detail == "StaleError"
+    assert publisher.published == []
+
+
 def test_a_failed_scan_is_cached_and_does_not_retry() -> None:
     runs = InMemoryRunStateStore()
     publisher = InMemoryPublisher()

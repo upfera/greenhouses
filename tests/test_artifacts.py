@@ -153,6 +153,21 @@ def test_scan_trigger_shape() -> None:
     assert trigger.source is TriggerSource.SCAN
     assert trigger.sequence == 0
     assert trigger.reference == reference
+    assert trigger.occurrence == ""
+
+
+def test_scan_occurrence_gives_the_same_revision_a_distinct_run_identity() -> None:
+    reference = WorkItemRef("work")
+    item = WorkItem(reference=reference, revision=revision_of({"a": "1"}), content={"a": "1"})
+    base = scan_trigger(item)
+    occurrence = scan_trigger(item, occurrence="fence-2")
+    assert occurrence.key != base.key
+    assert occurrence.occurrence == "fence-2"
+    assert occurrence.source is TriggerSource.SCAN
+    assert occurrence.sequence == 0
+    assert occurrence.reference == reference
+    assert scan_trigger(item, occurrence="fence-2") == occurrence
+    assert scan_trigger(item, occurrence="fence-3").key != occurrence.key
 
 
 def test_event_trigger_is_deterministic_per_sequence() -> None:
