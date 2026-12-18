@@ -67,8 +67,9 @@ executor_env = ["LANG"]
 - `state_path` — SQLite file holding durable run state and fenced leases.
 - `executor_command` — the local executor command as a list of strings. The
   executor's effective arguments are this command followed by any request arguments;
-  if any argument contains the App key, its path or the installation token, the
-  executor is not started and that issue ends `failed`.
+  if any argument or any part of the request sent on stdin contains the App key, its
+  path or the installation token, the executor is not started and that issue ends
+  `failed`.
 - `executor_timeout_seconds` — the executor timeout for one issue.
 - `executor_env` — names of parent environment variables passed to the executor;
   the executor receives `PATH` and exactly these names, nothing else. Any entry

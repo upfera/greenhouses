@@ -3,9 +3,9 @@
 The process receives the ``ExecutionRequest`` as JSON on stdin and writes its
 result artifact to stdout. Its environment contains only ``PATH`` and the variable
 names the operator allowed, minus any entry carrying forbidden credential material.
-Its arguments are the configured command followed by the request arguments; an
-effective argv carrying forbidden credential material is rejected before the process
-starts.
+Its arguments are the configured command followed by the request arguments. An
+effective argv or a serialized stdin payload carrying forbidden credential material
+is rejected before the process starts.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import json
 import os
 import signal
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import IO, Final, cast
 
@@ -80,6 +80,27 @@ def _argv(command: Sequence[str], arguments: Sequence[str], forbidden: Sequence[
     return effective
 
 
+def _request_texts(request: ExecutionRequest, payload: str) -> Iterator[str]:
+    # The serialized payload has JSON escapes (a private key's newlines become
+    # ``\n``), so the raw fields are checked too before anything reaches stdin.
+    yield payload
+    yield from request.snapshot.keys()
+    yield from request.snapshot.values()
+    yield request.instructions
+    yield from request.environment.keys()
+    yield from request.environment.values()
+    yield from request.arguments
+    for name, grant in sorted(request.grants.items()):
+        yield name
+        yield grant.run_id
+        yield grant.value.reveal()
+
+
+def _check_request(request: ExecutionRequest, payload: str, forbidden: Sequence[str]) -> None:
+    if any(_contains_material(text, forbidden) for text in _request_texts(request, payload)):
+        raise ExecutionError("the execution request contains forbidden credential material")
+
+
 class ProcessExecutor:
     """Starts one local process per execution and enforces its timeout."""
 
@@ -106,6 +127,7 @@ class ProcessExecutor:
 
     def start(self, request: ExecutionRequest) -> str:
         payload = json.dumps(_request_document(request), sort_keys=True, separators=(",", ":"))
+        _check_request(request, payload, self._forbidden_values)
         argv = _argv(self._command, request.arguments, self._forbidden_values)
         environment = _environment(self._base_env, self._env_names, self._forbidden_values)
         process = subprocess.Popen(  # noqa: S603 - the command is the operator's configuration

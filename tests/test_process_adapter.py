@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -135,6 +136,89 @@ def test_process_executor_empty_forbidden_value_does_not_reject_argv() -> None:
     )
     handle = executor.start(_request())
     assert executor.poll(handle) is ExecutorStatus.SUCCEEDED
+
+
+def _request_with(field: str, text: str) -> ExecutionRequest:
+    snapshot = {"ref": "1"}
+    instructions = "go"
+    environment: dict[str, str] = {}
+    arguments: tuple[str, ...] = ("--extra",)
+    grants: dict[str, ExecutionGrant] = {}
+    if field == "snapshot-key":
+        snapshot[text] = "safe"
+    elif field == "snapshot-value":
+        snapshot["payload"] = text
+    elif field == "instructions":
+        instructions = f"do {text} {text}"
+    elif field == "environment-key":
+        environment[text] = "safe"
+    elif field == "environment-value":
+        environment["INPUT"] = text
+    elif field == "argument":
+        arguments = ("--extra", text, text)
+    elif field == "grant-name":
+        grants[text] = ExecutionGrant("safe-name", "run", checked_secret("grant-value-123"))
+    elif field == "grant-run-id":
+        grants["token"] = ExecutionGrant("token", text, checked_secret("grant-value-123"))
+    elif field == "grant-value":
+        grants["token"] = ExecutionGrant("token", "run", checked_secret(f"prefix-{text}-suffix"))
+    return ExecutionRequest(
+        snapshot=snapshot,
+        instructions=instructions,
+        environment=environment,
+        arguments=arguments,
+        grants=grants,
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "snapshot-key",
+        "snapshot-value",
+        "instructions",
+        "environment-key",
+        "environment-value",
+        "argument",
+        "grant-name",
+        "grant-run-id",
+        "grant-value",
+    ],
+)
+def test_process_executor_rejects_forbidden_material_in_the_request_before_start(
+    field: str, tmp_path: Path
+) -> None:
+    marker = tmp_path / "started"
+    script = f"import pathlib; pathlib.Path({str(marker)!r}).write_text('yes')"
+    executor = ProcessExecutor(
+        [sys.executable, "-c", script],
+        timeout=5.0,
+        base_env={},
+        forbidden_values=("", "secret-material", "SECRET_NAME"),
+    )
+    with pytest.raises(ExecutionError):
+        executor.start(_request_with(field, "secret-material"))
+    assert not marker.exists()
+
+
+def test_process_executor_checks_raw_request_text_as_well_as_json_payload() -> None:
+    # JSON escapes a newline, so a multi-line forbidden value is not a substring of
+    # the serialized payload; the raw snapshot field must still reject it.
+    needle = "first-line\nsecond-line"
+    executor = ProcessExecutor(
+        [sys.executable, "-c", _reader_script()],
+        timeout=5.0,
+        base_env={},
+        forbidden_values=(needle,),
+    )
+    request = ExecutionRequest(
+        snapshot={"ref": "1", "body": needle},
+        instructions="go",
+        environment={},
+        arguments=(),
+    )
+    with pytest.raises(ExecutionError):
+        executor.start(request)
 
 
 def test_process_executor_nonzero_exit_is_failed() -> None:

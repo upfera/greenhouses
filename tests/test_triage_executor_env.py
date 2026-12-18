@@ -136,6 +136,36 @@ def test_executor_command_carrying_credential_material_is_rejected(
     assert fake.issue_comments(1) == []
 
 
+@pytest.mark.parametrize("where", ["title", "body", "labels"])
+def test_issue_content_carrying_the_token_never_reaches_executor_stdin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    token = "-".join(("installation", "token", "material"))
+    fake = FakeGitHub(token=token)
+    if where == "title":
+        fake.add_issue(1, title=f"Issue 1 {token}")
+    elif where == "body":
+        fake.add_issue(1, body=f"the token is {token}, repeated: {token}")
+    else:
+        fake.add_issue(1, labels=(token, "agent-ready"))
+    script = tmp_path / "executor.py"
+    script.write_text(CAPTURE_SCRIPT, encoding="utf-8")
+    capture = tmp_path / "capture.json"
+    monkeypatch.setenv("CAPTURE_PATH", str(capture))
+    config = make_config(
+        tmp_path,
+        fake,
+        executor_command=(sys.executable, str(script)),
+        executor_env=("CAPTURE_PATH",),
+    )
+    lines = scan_triage(config, http_request=fake.request)
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "failed", None)
+    ]
+    assert not capture.exists()
+    assert fake.issue_comments(1) == []
+
+
 def test_scan_triage_uses_the_default_http_request_when_none_is_given(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
