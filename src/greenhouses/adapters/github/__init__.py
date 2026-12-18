@@ -16,6 +16,7 @@ import re
 import time
 from collections.abc import Mapping
 from typing import Final, Protocol
+from urllib.parse import urlsplit
 
 import jwt
 
@@ -111,6 +112,19 @@ def _next_url(headers: Mapping[str, str]) -> str | None:
         return None
     match = _NEXT_LINK.search(link)
     return None if match is None else match.group(1)
+
+
+def _page_url(url: str, expected_path: str) -> str:
+    """Reject a pagination URL that leaves the GitHub API or the listing path."""
+    parts = urlsplit(url)
+    origin = urlsplit(API_ROOT)
+    if (
+        parts.scheme != origin.scheme
+        or parts.netloc != origin.netloc
+        or parts.path != expected_path
+    ):
+        raise GitHubError("GitHub returned a pagination link outside the repository API path")
+    return url
 
 
 def _app_jwt(app_id: str, private_key: str) -> str:
@@ -261,15 +275,17 @@ class GitHubProvider:
         return self._decode(self._send(method, url, timeout=timeout, token=token, body=body))
 
     def _pages(self, url: str, *, deadline: float, token: str) -> list[object]:
+        expected_path = urlsplit(url).path
         entries: list[object] = []
-        next_url: str | None = url
+        next_url: str | None = _page_url(url, expected_path)
         while next_url is not None:
             response = self._send("GET", next_url, timeout=_remaining(deadline), token=token)
             document = self._decode(response)
             if not isinstance(document, list):
                 raise GitHubError("GitHub returned a non-list page")
             entries.extend(document)
-            next_url = _next_url(response.headers)
+            link = _next_url(response.headers)
+            next_url = None if link is None else _page_url(link, expected_path)
         return entries
 
     def _to_work_item(self, entry: Mapping[str, object]) -> WorkItem:

@@ -283,6 +283,58 @@ def test_list_open_issues_follows_links_skips_pull_requests_and_normalises_conte
 
 
 @pytest.mark.parametrize(
+    "link",
+    [
+        '<https://evil.example/repos/owner/repo/issues?page=2>; rel="next"',
+        '<http://api.github.com/repos/owner/repo/issues?page=2>; rel="next"',
+        '<https://user@api.github.com/repos/owner/repo/issues?page=2>; rel="next"',
+        '<https://api.github.com:8443/repos/owner/repo/issues?page=2>; rel="next"',
+        '<https://api.github.com/repos/other/repo/issues?page=2>; rel="next"',
+        '<https://api.github.com/repos/owner/repo/issues/1/comments?page=2>; rel="next"',
+        '<https://api.github.com/app?page=2>; rel="next"',
+        '</repos/owner/repo/issues?page=2>; rel="next"',
+    ],
+)
+def test_list_open_issues_rejects_pagination_links_outside_the_repository_api(link: str) -> None:
+    first = _document(
+        [{"number": 1, "title": "One", "state": "open", "labels": [], "body": ""}],
+        headers={"Link": link},
+    )
+    provider, http = _provider([first])
+    with pytest.raises(GitHubError, match="pagination"):
+        provider.list_open_issues()
+    assert len(http.calls) == 1
+    assert http.calls[0][1].startswith("https://api.github.com/repos/owner/repo/issues?")
+
+
+def test_pagination_rejects_a_later_unsafe_link_and_comment_listing_does_too() -> None:
+    first = _document(
+        [{"number": 1, "title": "One", "state": "open", "labels": [], "body": ""}],
+        headers={"Link": '<https://api.github.com/repos/owner/repo/issues?page=2>; rel="next"'},
+    )
+    second = _document(
+        [],
+        headers={"Link": '<https://evil.example/steal?page=3>; rel="next"'},
+    )
+    provider, http = _provider([first, second])
+    with pytest.raises(GitHubError, match="pagination"):
+        provider.list_open_issues()
+    assert [call[1] for call in http.calls] == [
+        "https://api.github.com/repos/owner/repo/issues?state=open&per_page=100&page=1",
+        "https://api.github.com/repos/owner/repo/issues?page=2",
+    ]
+    comments = _document(
+        [_comment("no marker")],
+        headers={"Link": '<https://evil.example/steal?page=2>; rel="next"'},
+    )
+    provider, http = _provider([comments])
+    with pytest.raises(GitHubError, match="pagination"):
+        provider.comment_action(_item())
+    assert len(http.calls) == 1
+    assert http.calls[0][1].startswith("https://api.github.com/repos/owner/repo/issues/1/comments?")
+
+
+@pytest.mark.parametrize(
     "entry",
     [
         {"title": "T", "state": "open"},
