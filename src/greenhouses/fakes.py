@@ -20,6 +20,8 @@ from greenhouses.core import (
     Finalization,
     Lease,
     Ports,
+    Publication,
+    PublicationResult,
     ResultArtifact,
     RunRecord,
     SecretValue,
@@ -30,6 +32,7 @@ from greenhouses.core import (
     WorkItemRef,
     checked_secret,
     lease_expiry,
+    publication_key,
     revision_of,
 )
 
@@ -83,29 +86,77 @@ class InMemoryWorkItemSource:
 
 
 class InMemoryPublisher:
-    """Records publications, supervisor identities and timeouts."""
+    """Same-key effect deduplication with per-item accepted fences.
+
+    The key, result and accepted fence are recorded atomically under a lock at the
+    publisher's own boundary; it never consults a lease store. A recorded key
+    returns its recorded result before any fence comparison, and a same-key request
+    with a different logical payload is refused as an idempotency conflict. For a
+    new key the fence must be positive and strictly above the highest fence already
+    accepted for the item; the fence is checked before the item revision.
+    """
 
     def __init__(self) -> None:
+        self._lock = Lock()
         self.published: list[tuple[WorkItem, ResultArtifact]] = []
         self.identities: list[str] = []
         self.timeouts: list[float] = []
-        self._published_keys: set[str] = set()
+        self.records: dict[str, PublicationResult] = {}
+        self._payloads: dict[str, tuple[object, ...]] = {}
+        self._highest_fences: dict[WorkItemRef, int] = {}
 
-    def publish(
-        self,
-        run_id: str,
-        identity: str,
-        item: WorkItem,
-        artifact: ResultArtifact,
-        *,
-        timeout: float,
-    ) -> None:
-        if run_id in self._published_keys:
-            return
-        self._published_keys.add(run_id)
-        self.identities.append(identity)
-        self.timeouts.append(timeout)
-        self.published.append((item, artifact))
+    def publish(self, publication: Publication, *, timeout: float) -> PublicationResult:
+        with self._lock:
+            recorded = self.records.get(publication.key)
+            if recorded is not None:
+                if self._payloads[publication.key] != _logical_payload(publication):
+                    raise DeniedError(
+                        f"publication key {publication.key!r} has a different logical payload"
+                    )
+                return recorded
+            _check_fence(publication, self._highest_fences)
+            _check_revision(publication)
+            result = PublicationResult(
+                key=publication.key,
+                revision=publication.item.revision,
+                result=f"applied:{publication.key}",
+                fence=publication.fence,
+            )
+            self.records[publication.key] = result
+            self._payloads[publication.key] = _logical_payload(publication)
+            self._highest_fences[publication.item.reference] = publication.fence
+            self.identities.append(publication.identity)
+            self.timeouts.append(timeout)
+            self.published.append((publication.item, publication.artifact))
+            return result
+
+
+def _logical_payload(publication: Publication) -> tuple[object, ...]:
+    """Return the fields that must match when a publication key is retried."""
+    return (
+        publication.operation,
+        publication.item,
+        publication.identity,
+        publication.artifact,
+    )
+
+
+def _check_fence(publication: Publication, highest: Mapping[WorkItemRef, int]) -> None:
+    if publication.fence <= 0:
+        raise DeniedError("the publication fence must be positive")
+    accepted = highest.get(publication.item.reference, 0)
+    if publication.fence <= accepted:
+        raise DeniedError("the publication fence is not above the highest accepted fence")
+
+
+def _check_revision(publication: Publication) -> None:
+    if publication.item.revision != revision_of(publication.item.content):
+        raise DeniedError("the work item's revision does not describe its content")
+    expected = publication_key(
+        publication.operation, publication.item.reference, publication.item.revision
+    )
+    if publication.key != expected:
+        raise DeniedError("the publication key does not match the item revision")
 
 
 class InMemoryExecutor:
@@ -218,6 +269,14 @@ class InMemoryRunStateStore:
         with self._lock:
             return self._sequences.get(item)
 
+    def unfinished(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
+        with self._lock:
+            return tuple(
+                record
+                for record in self._records.values()
+                if record.finalization is None and record.trigger.reference == item
+            )
+
 
 class InMemoryLeaseStore:
     """Fenced leases for offline runs sharing the same store instance."""
@@ -255,6 +314,21 @@ class InMemoryLeaseStore:
                 and holder[0].matches(lease)
                 and clock.now() < holder[0].expires_at
             )
+
+    def is_expired(self, item: WorkItemRef, run_id: str, clock: Clock) -> bool:
+        with self._lock:
+            holder = self._holders.get(item)
+            return (
+                holder is not None
+                and holder[0].run_id == run_id
+                and clock.now() >= holder[0].expires_at
+            )
+
+    def release_run(self, item: WorkItemRef, run_id: str) -> None:
+        with self._lock:
+            holder = self._holders.get(item)
+            if holder is not None and holder[0].run_id == run_id:
+                del self._holders[item]
 
 
 class EchoRole:

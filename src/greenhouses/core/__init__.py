@@ -57,6 +57,7 @@ from .ports import (
     SecretStore,
     WorkItemSource,
 )
+from .publications import Publication, PublicationResult, publication_key
 from .revisions import revision_of
 from .secrets import (
     MIN_SECRET_LENGTH,
@@ -97,6 +98,8 @@ __all__ = [
     "NullSecretStore",
     "Outcome",
     "Ports",
+    "Publication",
+    "PublicationResult",
     "Publisher",
     "Redactor",
     "ResultArtifact",
@@ -123,6 +126,7 @@ __all__ = [
     "lease_expiry",
     "outcome_for",
     "parse_artifact",
+    "publication_key",
     "revision_of",
     "scan_trigger",
     "transitions",

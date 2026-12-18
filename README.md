@@ -26,8 +26,9 @@ fenced leases across processes sharing one database file. The offline command
 still uses the in-memory stores. There is no real vendor call or secret store, no role other than `echo`,
 and no scheduling or webhook yet.
 
-The lifecycle, its transition table, the port boundaries and the credential
-boundary are recorded in [`docs/adr/`](docs/adr/).
+The lifecycle, its transition table, the port boundaries, the credential
+boundary, durable leases and publication idempotency are recorded in
+[`docs/adr/`](docs/adr/).
 
 ## Running the lifecycle offline
 
@@ -68,6 +69,27 @@ clock with a common time base across processes.
 
 See [ADR 0004](docs/adr/0004-run-state-ordering-and-leases.md) for the design and its
 limits.
+
+## Publication idempotency and crash recovery
+
+A publication carries the lease fence and a stable idempotency key derived from the
+publisher operation, the work-item reference and the item revision — never the run
+ID, attempt number or fence. The publisher records the key, result and accepted
+fence atomically at its own boundary: a recorded key returns its recorded result
+before any fence comparison, a same-key attempt with a different logical payload is
+rejected as an idempotency conflict, and a new key requires a positive fence above
+the highest already accepted for the item. Effect deduplication for the same key is
+required in addition to state convergence; a convergence-only upsert is not enough.
+
+A client-side timeout or interruption leaves the publication outcome uncertain and
+is finalized as `failed` without asserting that publication was not applied. On the
+next distinct, higher-sequence delivery an expired non-finalized record is recovered
+as `failed` and its lease is released when possible; a retry of the same logical
+publication reuses the same key, so an already-applied result is returned without a
+second external effect. A bounded stale-publication window remains accepted and is
+documented with the operator recovery procedure in
+[ADR 0005](docs/adr/0005-publication-idempotency-and-recovery.md) and
+[`docs/operations/publication-recovery.md`](docs/operations/publication-recovery.md).
 
 ## Credentials and redaction
 

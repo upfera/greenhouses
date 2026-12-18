@@ -14,6 +14,7 @@ from greenhouses.core import (
     ExecutorStatus,
     Finalization,
     Outcome,
+    Publication,
     ResultArtifact,
     RunState,
     WorkItem,
@@ -64,21 +65,28 @@ def test_in_memory_source_rejects_another_reference() -> None:
 def test_in_memory_publisher_records_publications() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish("run", "echo", _ITEM, artifact, timeout=10)
+    publication = Publication.for_item("echo", _ITEM, "echo", artifact, 1)
+    result = publisher.publish(publication, timeout=10)
     assert publisher.published == [(_ITEM, artifact)]
     assert publisher.identities == ["echo"]
+    assert publisher.timeouts == [10]
+    assert publisher.records[publication.key] == result
+    assert result.key == publication.key
+    assert result.revision == _ITEM.revision
+    assert result.fence == 1
 
 
-def test_in_memory_publisher_is_idempotent_per_run_id() -> None:
+def test_in_memory_publisher_deduplicates_same_key_before_fence_checks() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish("run", "echo", _ITEM, artifact, timeout=10)
-    publisher.publish("run", "other", _ITEM, artifact, timeout=10)
+    first = Publication.for_item("echo", _ITEM, "echo", artifact, 2)
+    recorded = publisher.publish(first, timeout=10)
+    replay = Publication.for_item("echo", _ITEM, "echo", artifact, 1)
+    assert publisher.publish(replay, timeout=10) == recorded
     assert publisher.published == [(_ITEM, artifact)]
     assert publisher.identities == ["echo"]
-    publisher.publish("other", "echo", _ITEM, artifact, timeout=10)
-    assert publisher.published == [(_ITEM, artifact), (_ITEM, artifact)]
-    assert publisher.identities == ["echo", "echo"]
+    publisher.publish(Publication.for_item("echo", _ITEM, "echo", artifact, 3), timeout=10)
+    assert len(publisher.published) == 1
 
 
 def test_in_memory_executor_reports_success_and_records_the_request() -> None:

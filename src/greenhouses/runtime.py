@@ -22,6 +22,7 @@ from greenhouses.core import (
     LeaseLostError,
     Outcome,
     Ports,
+    Publication,
     Redactor,
     ResultArtifact,
     RunConfig,
@@ -302,7 +303,14 @@ def publish(
     if not run.ports.leases.is_current(held, run.ports.clock):
         raise LeaseLostError("the run no longer holds the work item lease")
     remaining = _remaining(run.ports.clock, deadline)
-    run.ports.publisher.publish(run.trigger.key, run.identity, item, artifact, timeout=remaining)
+    publication = Publication.for_item(
+        operation=run.ports.role.role(),
+        item=item,
+        identity=run.identity,
+        artifact=artifact,
+        fence=held.fence,
+    )
+    run.ports.publisher.publish(publication, timeout=remaining)
 
 
 def _redacted(redactor: Redactor, text: str | None) -> str | None:
@@ -444,10 +452,31 @@ def run(
     return _run_claimed(run_state)
 
 
+def _recover(run: _Run) -> None:
+    """Recover expired unfinished records before a higher-sequence delivery proceeds."""
+    if run.trigger.source is not TriggerSource.EVENT:
+        return
+    for record in run.ports.runs.unfinished(run.trigger.reference):
+        if record.trigger.sequence >= run.trigger.sequence:
+            continue
+        if not run.ports.leases.is_expired(
+            run.trigger.reference, record.trigger.key, run.ports.clock
+        ):
+            continue
+        run.ports.runs.finalize(
+            record.trigger.key, Finalization(Outcome.FAILED, (RunState.FINALIZED,))
+        )
+        try:
+            run.ports.leases.release_run(run.trigger.reference, record.trigger.key)
+        except Exception as error:  # noqa: BLE001 - an expired lease may expire on its own
+            run.emit(f"lease release failed: {_describe(error)}")
+
+
 def _run_claimed(run_state: _Run) -> Finalization:
     detail: str | None = None
     try:
         _check_sequence(run_state)
+        _recover(run_state)
         item = resolve(run_state.ports, run_state.trigger)
         run_state.advance_to(RunState.RESOLVED)
         verify_reference(run_state.trigger, item)

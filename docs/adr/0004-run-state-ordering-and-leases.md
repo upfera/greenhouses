@@ -54,5 +54,7 @@ The in-memory implementations keep the offline lifecycle available without SQLit
 
 The fence guards the supervisor's decision to start a publication attempt; it
 cannot revoke a call already in flight or atomically couple SQLite with an external
-system. Publisher-side fencing, idempotency and uncertain publication outcomes are
-out of scope, as are recovery of unfinished claims and automatic retries.
+system. Publisher-side fencing, idempotency, uncertain outcomes and recovery of
+unfinished claims are covered by
+[ADR 0005](0005-publication-idempotency-and-recovery.md). Automatic retries remain
+out of scope.

@@ -20,6 +20,8 @@ from greenhouses.core import (
     LeaseLostError,
     Outcome,
     Ports,
+    Publication,
+    PublicationResult,
     ResultArtifact,
     RunConfig,
     RunState,
@@ -204,15 +206,7 @@ class _RaisingPublisher:
     def __init__(self, error: BaseException) -> None:
         self._error = error
 
-    def publish(
-        self,
-        run_id: str,
-        identity: str,
-        item: WorkItem,
-        artifact: ResultArtifact,
-        *,
-        timeout: float,
-    ) -> None:
+    def publish(self, publication: Publication, *, timeout: float) -> PublicationResult:
         raise self._error
 
 
