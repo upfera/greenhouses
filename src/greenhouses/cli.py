@@ -177,7 +177,11 @@ def scan_triage(
     for item in provider.list_open_issues():
         trigger = scan_trigger(item)
         if store.get(trigger.key) is not None:
-            managed = provider.managed_state(item.reference)
+            try:
+                managed = provider.managed_state(item.reference)
+            except Exception:  # noqa: BLE001 - one lookup failure must not abort the scan
+                lines.append(ScanLine(item.reference.id, Outcome.FAILED.value))
+                continue
             if managed is not None and managed[0] != item.revision:
                 trigger = scan_trigger(item, occurrence=str(managed[1]))
         ports = Ports(
@@ -194,9 +198,12 @@ def scan_triage(
         if finalization is None:  # pragma: no cover - an unfinished duplicate is not final
             lines.append(ScanLine(item.reference.id, Outcome.FAILED.value))
             continue
-        action = (
-            provider.comment_action(item) if finalization.outcome is Outcome.PUBLISHED else None
-        )
+        action: str | None = None
+        if finalization.outcome is Outcome.PUBLISHED:
+            try:
+                action = provider.comment_action(item)
+            except Exception:  # noqa: BLE001 - outcome reporting must not abort the scan
+                action = "updated"
         lines.append(ScanLine(item.reference.id, finalization.outcome.value, action))
     return lines
 

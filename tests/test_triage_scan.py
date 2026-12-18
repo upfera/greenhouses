@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
 from triage_support import issue_revision, make_config
 
 from greenhouses.cli import ScanLine, TriageConfig, scan_triage
@@ -14,6 +15,7 @@ from greenhouses.fakes import (
     FakeClock,
     FakeExecutor,
     FakeGitHub,
+    FakeHttpResponse,
     triage_artifact_text,
 )
 
@@ -305,3 +307,115 @@ def test_a_failed_scan_without_a_comment_remains_a_duplicate_trigger(tmp_path: P
     assert _scan(config, fake, quiet)[0].outcome == "failed"
     assert quiet.requests == []
     assert fake.issue_comments(1) == []
+
+
+def _issue_from_comments_url(url: str) -> str:
+    return url.split("/issues/", 1)[1].split("/", 1)[0].split("?", 1)[0]
+
+
+def _is_comment_listing(method: str, url: str) -> bool:
+    return method == "GET" and "/issues/" in url and "/comments" in url
+
+
+def test_scan_makes_no_comment_lookup_after_publishing(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    for number in (1, 2, 3):
+        fake.add_issue(number, title=f"Issue {number}")
+    published: set[str] = set()
+
+    def request(
+        method: str,
+        url: str,
+        *,
+        timeout: float,
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> FakeHttpResponse:
+        if _is_comment_listing(method, url) and _issue_from_comments_url(url) in published:
+            raise AssertionError(f"post-publication lookup for {url}")
+        response = fake.request(method, url, timeout=timeout, headers=headers, body=body)
+        if method == "POST" and url.split("?", 1)[0].endswith("/comments"):
+            published.add(_issue_from_comments_url(url))
+        return response
+
+    config = make_config(tmp_path, fake)
+    lines = scan_triage(
+        config, http_request=request, executor=FakeExecutor(), clock=FakeClock(step=0.01)
+    )
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "published", "created"),
+        ("2", "published", "created"),
+        ("3", "published", "created"),
+    ]
+    assert all(len(_managed(fake, number)) == 1 for number in (1, 2, 3))
+
+
+@pytest.mark.parametrize("failure", ["transport", "status"])
+def test_post_publication_reporting_failure_does_not_abort_scan(
+    tmp_path: Path, failure: str
+) -> None:
+    fake = FakeGitHub()
+    for number in (1, 2):
+        fake.add_issue(number, title=f"Issue {number}")
+    config = make_config(tmp_path, fake)
+    _scan(config, fake, FakeExecutor())
+    fake.comments[1] = []
+    calls = 0
+
+    def request(
+        method: str,
+        url: str,
+        *,
+        timeout: float,
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> FakeHttpResponse:
+        nonlocal calls
+        if _is_comment_listing(method, url) and _issue_from_comments_url(url) == "1":
+            calls += 1
+            if calls == 2:
+                if failure == "transport":
+                    raise RuntimeError("transport failure")
+                return FakeHttpResponse(500, b"{}", {})
+        return fake.request(method, url, timeout=timeout, headers=headers, body=body)
+
+    executor = FakeExecutor()
+    lines = scan_triage(config, http_request=request, executor=executor, clock=FakeClock(step=0.01))
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "published", "updated"),
+        ("2", "published", "created"),
+    ]
+    assert executor.requests == []
+
+
+@pytest.mark.parametrize("failure", ["transport", "status"])
+def test_managed_state_lookup_failure_marks_one_issue_failed_and_continues(
+    tmp_path: Path, failure: str
+) -> None:
+    fake = FakeGitHub()
+    for number in (1, 2):
+        fake.add_issue(number, title=f"Issue {number}")
+    config = make_config(tmp_path, fake)
+    _scan(config, fake, FakeExecutor())
+
+    def request(
+        method: str,
+        url: str,
+        *,
+        timeout: float,
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> FakeHttpResponse:
+        if _is_comment_listing(method, url) and _issue_from_comments_url(url) == "1":
+            if failure == "transport":
+                raise RuntimeError("transport failure")
+            return FakeHttpResponse(500, b"{}", {})
+        return fake.request(method, url, timeout=timeout, headers=headers, body=body)
+
+    executor = FakeExecutor()
+    lines = scan_triage(config, http_request=request, executor=executor, clock=FakeClock(step=0.01))
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "failed", None),
+        ("2", "published", "created"),
+    ]
+    assert executor.requests == []

@@ -174,10 +174,14 @@ class GitHubProvider:
         self._per_page = per_page
         self._token: SecretValue | None = None
         self._bot_login = ""
+        self._actions: dict[tuple[str, str], str] = {}
 
     @property
     def bot_login(self) -> str:
         return self._bot_login
+
+    def _remember_action(self, reference: WorkItemRef, revision: str, action: str) -> None:
+        self._actions[(reference.id, revision)] = action
 
     def authenticate(self) -> SecretValue:
         """Exchange the App JWT for an installation token for the repository."""
@@ -387,10 +391,12 @@ class GitHubProvider:
                 existing_text = _comment_text(str(comment.get("body", "")))
                 if existing_text != comment_text:
                     raise DeniedError("the publication key has a different comment payload")
+                action = _comment_action(comment)
+                self._remember_action(reference, revision, action)
                 return PublicationResult(
                     key=publication.key,
                     revision=revision,
-                    result=_comment_action(comment),
+                    result=action,
                     fence=publication.fence,
                 )
             if publication.fence <= 0 or publication.fence <= previous_fence:
@@ -415,6 +421,7 @@ class GitHubProvider:
                 body={"body": body},
             )
             action = "created"
+        self._remember_action(reference, revision, action)
         return PublicationResult(
             key=publication.key,
             revision=revision,
@@ -427,11 +434,18 @@ class GitHubProvider:
         managed = self._managed(reference, deadline=_deadline(self._timeout))
         if managed is None:
             return None
-        return managed[1], managed[2]
+        comment, revision, fence = managed
+        self._remember_action(reference, revision, _comment_action(comment))
+        return revision, fence
 
     def comment_action(self, item: WorkItem) -> str:
         """Describe the managed comment's last change for an outcome line."""
+        cached = self._actions.get((item.reference.id, item.revision))
+        if cached is not None:
+            return cached
         managed = self._managed(item.reference, deadline=_deadline(self._timeout))
         if managed is None:
             return "updated"
-        return _comment_action(managed[0])
+        action = _comment_action(managed[0])
+        self._remember_action(item.reference, item.revision, action)
+        return action
