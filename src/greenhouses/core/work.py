@@ -60,3 +60,11 @@ class Finalization:
     states: tuple[RunState, ...]
     detail: str | None = None
     grants: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """The trigger claimed by a run, and its outcome once finalized."""
+
+    trigger: Trigger
+    finalization: Finalization | None = None

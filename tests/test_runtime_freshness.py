@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from runtime_support import run
+
 from greenhouses.core import (
     ExecutionRequest,
     ExecutorStatus,
@@ -29,13 +31,13 @@ from greenhouses.fakes import (
     FakeClock,
     InMemoryArtifactStore,
     InMemoryExecutor,
+    InMemoryLeaseStore,
     InMemoryPublisher,
     InMemoryRunStateStore,
     InMemoryWorkItemSource,
     sample_artifact_text,
     sample_work_item,
 )
-from greenhouses.runtime import run
 
 
 def _ports() -> Ports:
@@ -47,6 +49,7 @@ def _ports() -> Ports:
         runs=InMemoryRunStateStore(),
         publisher=InMemoryPublisher(),
         clock=FakeClock(),
+        leases=InMemoryLeaseStore(),
     )
 
 
@@ -193,7 +196,7 @@ def test_event_item_rewritten_under_the_same_revision_ends_stale() -> None:
     assert publisher.published == []
 
 
-def test_a_failed_run_is_not_cached_and_can_be_retried() -> None:
+def test_a_failed_scan_is_cached_and_does_not_retry() -> None:
     runs = InMemoryRunStateStore()
     publisher = InMemoryPublisher()
     trigger = scan_trigger(sample_work_item())
@@ -203,6 +206,6 @@ def test_a_failed_run_is_not_cached_and_can_be_retried() -> None:
     assert runs.get(trigger.key) == first
     retried = replace(_ports(), runs=runs, publisher=publisher)
     second = run(trigger, retried)
-    assert second.outcome is Outcome.PUBLISHED
-    assert runs.get(trigger.key) == second
-    assert len(publisher.published) == 1
+    assert second == first
+    assert runs.get(trigger.key) == first
+    assert publisher.published == []

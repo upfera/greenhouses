@@ -14,6 +14,8 @@ import typing
 from dataclasses import replace
 from typing import Final
 
+from runtime_support import run
+
 from greenhouses.cli import summarize
 from greenhouses.core import (
     IDENTITY_KEY,
@@ -34,6 +36,7 @@ from greenhouses.fakes import (
     FakeClock,
     InMemoryArtifactStore,
     InMemoryExecutor,
+    InMemoryLeaseStore,
     InMemoryLog,
     InMemoryPublisher,
     InMemoryRunStateStore,
@@ -42,7 +45,6 @@ from greenhouses.fakes import (
     sample_artifact_text,
     sample_work_item,
 )
-from greenhouses.runtime import run
 
 _ROLE: Final = "grant-role"
 _GRANT: Final = "token"
@@ -110,7 +112,15 @@ class _LeakingPublisher:
     def __init__(self, value: str) -> None:
         self._value = value
 
-    def publish(self, run_id: str, identity: str, item: WorkItem, artifact: ResultArtifact) -> None:
+    def publish(
+        self,
+        run_id: str,
+        identity: str,
+        item: WorkItem,
+        artifact: ResultArtifact,
+        *,
+        timeout: float,
+    ) -> None:
         raise RuntimeError(f"the publisher leaked {self._value}")
 
 
@@ -123,6 +133,7 @@ def _ports() -> Ports:
         runs=InMemoryRunStateStore(),
         publisher=InMemoryPublisher(),
         clock=FakeClock(),
+        leases=InMemoryLeaseStore(),
         secrets=InMemorySecretStore(),
         log=InMemoryLog(),
     )

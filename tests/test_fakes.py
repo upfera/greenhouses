@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 import pytest
+from runtime_support import run
 
 from greenhouses.core import (
     MIN_SECRET_LENGTH,
@@ -36,7 +37,6 @@ from greenhouses.fakes import (
     sample_ports,
     sample_work_item,
 )
-from greenhouses.runtime import run
 
 _REFERENCE: Final = WorkItemRef("reference")
 _CONTENT: Final = {"a": "b"}
@@ -64,7 +64,7 @@ def test_in_memory_source_rejects_another_reference() -> None:
 def test_in_memory_publisher_records_publications() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish("run", "echo", _ITEM, artifact)
+    publisher.publish("run", "echo", _ITEM, artifact, timeout=10)
     assert publisher.published == [(_ITEM, artifact)]
     assert publisher.identities == ["echo"]
 
@@ -72,11 +72,11 @@ def test_in_memory_publisher_records_publications() -> None:
 def test_in_memory_publisher_is_idempotent_per_run_id() -> None:
     publisher = InMemoryPublisher()
     artifact = ResultArtifact(version="1", summary="s", content=_CONTENT)
-    publisher.publish("run", "echo", _ITEM, artifact)
-    publisher.publish("run", "other", _ITEM, artifact)
+    publisher.publish("run", "echo", _ITEM, artifact, timeout=10)
+    publisher.publish("run", "other", _ITEM, artifact, timeout=10)
     assert publisher.published == [(_ITEM, artifact)]
     assert publisher.identities == ["echo"]
-    publisher.publish("other", "echo", _ITEM, artifact)
+    publisher.publish("other", "echo", _ITEM, artifact, timeout=10)
     assert publisher.published == [(_ITEM, artifact), (_ITEM, artifact)]
     assert publisher.identities == ["echo", "echo"]
 
@@ -128,8 +128,10 @@ def test_in_memory_run_state_store_round_trip() -> None:
     store = InMemoryRunStateStore()
     finalization = Finalization(Outcome.PUBLISHED, (RunState.FINALIZED,))
     assert store.get("run") is None
-    store.put("run", finalization)
-    assert store.get("run") == finalization
+    trigger = scan_trigger(_ITEM)
+    store.begin(trigger)
+    store.finalize(trigger.key, finalization)
+    assert store.get(trigger.key) == finalization
 
 
 def test_echo_role_builds_the_request_and_validates_a_match() -> None:

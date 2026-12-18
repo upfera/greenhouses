@@ -12,6 +12,7 @@ from dataclasses import replace
 from typing import Final
 
 import pytest
+from runtime_support import run
 
 from greenhouses.cli import summarize
 from greenhouses.core import (
@@ -35,6 +36,7 @@ from greenhouses.fakes import (
     FakeClock,
     InMemoryArtifactStore,
     InMemoryExecutor,
+    InMemoryLeaseStore,
     InMemoryLog,
     InMemoryPublisher,
     InMemoryRunStateStore,
@@ -43,7 +45,6 @@ from greenhouses.fakes import (
     sample_artifact_text,
     sample_work_item,
 )
-from greenhouses.runtime import run
 
 _ROLE: Final = "supervisor-role"
 _IDENTITY: Final = "supervisor-bot"
@@ -79,6 +80,7 @@ def _ports() -> Ports:
         runs=InMemoryRunStateStore(),
         publisher=InMemoryPublisher(),
         clock=FakeClock(),
+        leases=InMemoryLeaseStore(),
         secrets=InMemorySecretStore(),
         log=InMemoryLog(),
     )

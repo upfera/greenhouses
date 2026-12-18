@@ -39,12 +39,14 @@ from .errors import (
     TransitionError,
 )
 from .execution import IDENTITY_KEY, ExecutionRequest
+from .leases import Lease, lease_expiry
 from .outcomes import Outcome, outcome_for
 from .ports import (
     ArtifactStore,
     Clock,
     Executor,
     ExecutorStatus,
+    LeaseStore,
     Log,
     NullLog,
     NullSecretStore,
@@ -67,7 +69,7 @@ from .secrets import (
 )
 from .states import ORDER, RunState, advance, transitions
 from .triggers import event_trigger, scan_trigger
-from .work import Finalization, Trigger, TriggerSource, WorkItem, WorkItemRef
+from .work import Finalization, RunRecord, Trigger, TriggerSource, WorkItem, WorkItemRef
 
 __all__ = [
     "ARTIFACT_VERSION",
@@ -87,7 +89,9 @@ __all__ = [
     "Executor",
     "ExecutorStatus",
     "Finalization",
+    "Lease",
     "LeaseLostError",
+    "LeaseStore",
     "Log",
     "NullLog",
     "NullSecretStore",
@@ -98,6 +102,7 @@ __all__ = [
     "ResultArtifact",
     "RoleContract",
     "RunConfig",
+    "RunRecord",
     "RunState",
     "RunStateStore",
     "SecretStore",
@@ -115,6 +120,7 @@ __all__ = [
     "advance",
     "checked_secret",
     "event_trigger",
+    "lease_expiry",
     "outcome_for",
     "parse_artifact",
     "revision_of",

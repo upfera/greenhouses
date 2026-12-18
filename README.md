@@ -21,9 +21,10 @@ decisions and `greenhouses.fakes` implements every port in memory. The credentia
 boundary is part of the core: supervisor credentials and run-scoped execution
 grants are different types, the `granted` step resolves exactly the grants a run
 declared, an execution receives one typed `ExecutionRequest`, and the run-visible
-output is redacted. There is no real adapter or vendor call, no durable state, no
-lease, no real secret store, no role other than `echo`, and no configuration,
-scheduling, webhook or packaging yet.
+output is redacted. `greenhouses.adapters.sqlite` provides durable run state and
+fenced leases across processes sharing one database file. The offline command
+still uses the in-memory stores. There is no real vendor call or secret store, no role other than `echo`,
+and no scheduling or webhook yet.
 
 The lifecycle, its transition table, the port boundaries and the credential
 boundary are recorded in [`docs/adr/`](docs/adr/).
@@ -42,14 +43,31 @@ python -m greenhouses run
 ```
 
 The run id is the sample trigger's idempotency key, so the summary is
-deterministic. The key is the run's idempotency key in general: before starting,
-the runtime reads the run-state store and does not repeat the side effect for a
-key that already published. When the side effect succeeds but storing the
-finalization fails, no record exists for a retry to find, so the publisher itself
-is keyed by the run id and treats a repeated call as a
-no-op: the side effect happens at most once per key. The command exits `0` only
-when the outcome is `published` and exits `2` for any argument other than `run`. A
-real wait belongs to a future executor adapter: the polling loop never sleeps.
+deterministic. The command exits `0` only when the outcome is `published` and
+exits `2` for any argument other than `run`. The polling loop never sleeps; a real
+wait belongs to a future executor adapter.
+
+## Run state and leases
+
+A composition root can wire `SQLiteStore(path)` from `greenhouses.adapters.sqlite`
+as both `Ports.runs` and `Ports.leases`, using a caller-supplied database file and a
+clock with a common time base across processes.
+
+- The runtime atomically claims a trigger key before doing work. A duplicate
+  returns the stored terminal outcome (including `failed`), or `None` if the
+  original run is unfinished. It does not start work or alter the record.
+- Each finalized event updates the item's sequence high-water mark in the same
+  transaction as its outcome. A distinct event at or below that mark is superseded.
+  Scans instead use the item reference and revision as their key and start at
+  sequence zero; a changed revision is new work, independent of the event mark.
+- A higher sequence can take over a live lease. Ownership is checked by run ID and
+  fence immediately before publication. The execution budget starts at acquisition,
+  must be shorter than the lease duration, and bounds the publisher client's wait.
+- A rejected finalization does not return the `finalized` state. A failed release
+  does not change a committed outcome; the lease can expire on its own.
+
+See [ADR 0004](docs/adr/0004-run-state-ordering-and-leases.md) for the design and its
+limits.
 
 ## Credentials and redaction
 
@@ -86,16 +104,16 @@ built from the supervisor credential's value and every value handed out in the r
 replaces each exact occurrence with `***` in the stored record, the run summary, the
 result artifact before it is stored, and every log line the run emits. The summary
 includes the run id, so the identifier is passed through the same redactor: a grant
-value that happens to equal the run id is replaced rather than disclosed. A published
+value that happens to equal the run id is replaced rather than disclosed. A finalized
 replay arms the current supervisor value before returning its cached finalization:
 the returned detail and grant names, and the caller's run-id summary, pass through
 the same redactor without rewriting the stored record or repeating the side effect.
 If the current supervisor value cannot arm the redactor, the replay returns
-`denied` without returning any stored data or changing the published record.
+`denied` without returning any stored data or changing the stored record.
 A record may name a grant and never contains its value; a grant name that carries a
 resolved value is redacted the same way, so no value reaches run-visible output
 through a name. The recorded failing type name is redacted too, on the walk path, the
-run-state-store write path, the failed run-state-store read and the failed
+run-state-store write path, the failed run-state-store claim and the failed
 work-item source read alike, so a credential value that equals an exception type
 name is replaced there as well. An execution that echoes a resolved value into
 its artifact ends the run `denied` before the artifact is stored, because the

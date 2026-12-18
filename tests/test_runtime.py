@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Final
 
 import pytest
+from runtime_support import run
 
 from greenhouses.core import (
     ArtifactError,
@@ -16,11 +17,11 @@ from greenhouses.core import (
     ExecutionError,
     ExecutionRequest,
     ExecutorStatus,
-    Finalization,
     LeaseLostError,
     Outcome,
     Ports,
     ResultArtifact,
+    RunConfig,
     RunState,
     SourceError,
     StaleError,
@@ -38,13 +39,14 @@ from greenhouses.fakes import (
     FakeClock,
     InMemoryArtifactStore,
     InMemoryExecutor,
+    InMemoryLeaseStore,
     InMemoryPublisher,
     InMemoryRunStateStore,
     InMemoryWorkItemSource,
     sample_artifact_text,
     sample_work_item,
 )
-from greenhouses.runtime import EXECUTION_BUDGET, run
+from greenhouses.runtime import EXECUTION_BUDGET
 
 _MARKER: Final = "SECRET-MARKER-123"
 
@@ -62,6 +64,7 @@ def _wired_ports() -> Ports:
         runs=InMemoryRunStateStore(),
         publisher=InMemoryPublisher(),
         clock=FakeClock(),
+        leases=InMemoryLeaseStore(),
     )
 
 
@@ -197,24 +200,19 @@ class _LyingArtifactStore(InMemoryArtifactStore):
         return ResultArtifact(version="1", summary="other", content={})
 
 
-class _RaisingRunStateStore:
-    """Every run-state operation raises, so the runtime must absorb all of them."""
-
-    def __init__(self, error: BaseException) -> None:
-        self._error = error
-
-    def get(self, run_id: str) -> Finalization | None:
-        raise self._error
-
-    def put(self, run_id: str, finalization: Finalization) -> None:
-        raise self._error
-
-
 class _RaisingPublisher:
     def __init__(self, error: BaseException) -> None:
         self._error = error
 
-    def publish(self, run_id: str, identity: str, item: WorkItem, artifact: ResultArtifact) -> None:
+    def publish(
+        self,
+        run_id: str,
+        identity: str,
+        item: WorkItem,
+        artifact: ResultArtifact,
+        *,
+        timeout: float,
+    ) -> None:
         raise self._error
 
 
@@ -246,7 +244,7 @@ def test_run_walks_every_state_and_publishes() -> None:
     assert publisher.published == [(sample_work_item(), parse_artifact(sample_artifact_text()))]
 
 
-def test_source_failure_leaves_no_record() -> None:
+def test_source_failure_finalizes_the_claim() -> None:
     runs = InMemoryRunStateStore()
     publisher = InMemoryPublisher()
     ports = replace(
@@ -258,8 +256,8 @@ def test_source_failure_leaves_no_record() -> None:
     trigger = _trigger()
     finalization = run(trigger, ports)
     assert finalization.outcome is Outcome.FAILED
-    assert finalization.states == ()
-    assert runs.get(trigger.key) is None
+    assert finalization.states == (RunState.RECEIVED, RunState.FINALIZED)
+    assert runs.get(trigger.key) == finalization
     assert publisher.published == []
 
 
@@ -395,11 +393,11 @@ def test_configure_failure_reaches_finalized() -> None:
     assert finalization.states == (RunState.RECEIVED, RunState.RESOLVED, RunState.FINALIZED)
 
 
-def test_prepare_failure_reaches_finalized() -> None:
+def test_lease_clock_failure_reaches_finalized() -> None:
     ports = replace(_wired_ports(), clock=_RaisingClock(SupersededError("x")))
     finalization = run(_trigger(), ports)
     assert finalization.outcome is Outcome.SUPERSEDED
-    assert finalization.states[-2] is RunState.CONFIGURED
+    assert finalization.states[-2] is RunState.PREPARED
 
 
 def test_execute_failure_reaches_finalized() -> None:
@@ -439,11 +437,10 @@ def test_each_port_failure_leaves_the_run_finalized() -> None:
         replace(base, role=_RaisingRole(error)),
         replace(base, executor=_RaisingExecutor(error)),
         replace(base, artifacts=_RaisingArtifactStore(error)),
-        replace(base, runs=_RaisingRunStateStore(error)),
         replace(base, publisher=_RaisingPublisher(error)),
         replace(base, clock=_RaisingClock(error)),
     ):
-        finalization = run(_trigger(), ports)
+        finalization = run(_trigger(), replace(ports, runs=InMemoryRunStateStore()))
         assert finalization.states[-1] is RunState.FINALIZED
         assert finalization.outcome is Outcome.FAILED
         assert finalization.detail == "RuntimeError"
@@ -510,21 +507,21 @@ def test_spent_budget_stops_the_executor_once_without_sleeping() -> None:
     executor = _NeverFinishingExecutor()
     clock = FakeClock(start=0.0, step=1.0)
     ports = replace(_wired_ports(), executor=executor, clock=clock)
-    finalization = run(_trigger(), ports, budget=2.0)
+    finalization = run(_trigger(), ports, budget=3.0)
     assert executor.stops == 1
     assert finalization.outcome is Outcome.FAILED
     assert finalization.detail == "ExecutionError"
     assert finalization.states[-2] is RunState.GRANTED
 
 
-@pytest.mark.parametrize("budget", [0.0, 1.0, 2.0])
+@pytest.mark.parametrize("budget", [0.0, 1.0, 2.0, 5.0])
 def test_positional_budget_applies_even_when_the_executor_reports_success(budget: float) -> None:
     executor = _SuccessOnFirstPollExecutor()
     publisher = InMemoryPublisher()
     clock = FakeClock(start=0.0, step=1.0)
     ports = replace(_wired_ports(), executor=executor, clock=clock, publisher=publisher)
     finalization = run(_trigger(), ports, budget)
-    if budget > 1.0:
+    if budget > 2.0:
         assert finalization.outcome is Outcome.PUBLISHED
         assert executor.stops == 0
         assert len(publisher.published) == 1
@@ -533,7 +530,7 @@ def test_positional_budget_applies_even_when_the_executor_reports_success(budget
         assert finalization.detail == "ExecutionError"
         assert finalization.states[-2] is RunState.GRANTED
         assert RunState.PUBLISHED not in finalization.states
-        assert executor.stops == 1
+        assert executor.stops == int(budget > 1.0)
         assert publisher.published == []
 
 
@@ -555,7 +552,7 @@ def test_non_finite_budget_is_rejected_before_the_executor_runs(budget: float) -
     assert publisher.published == []
 
 
-def test_overflowing_deadline_is_rejected_before_the_executor_runs() -> None:
+def test_overflowing_lease_expiry_is_rejected_before_the_executor_runs() -> None:
     executor = _NeverFinishingExecutor()
     publisher = InMemoryPublisher()
     # Two finite floats near the top of the range sum to infinity, so the deadline
@@ -566,10 +563,10 @@ def test_overflowing_deadline_is_rejected_before_the_executor_runs() -> None:
         clock=FakeClock(start=1e308),
         publisher=publisher,
     )
-    finalization = run(_trigger(), ports, budget=1e308)
+    finalization = run(_trigger(), ports, budget=1e307, config=RunConfig(lease_duration=1e308))
     assert finalization.outcome is Outcome.FAILED
     assert finalization.detail == "ExecutionError"
-    assert finalization.states[-2] is RunState.CONFIGURED
+    assert finalization.states[-2] is RunState.PREPARED
     assert executor.stops == 0
     assert publisher.published == []
 
@@ -587,7 +584,7 @@ def test_non_finite_clock_reading_is_rejected_before_the_executor_runs(reading: 
     finalization = run(_trigger(), ports)
     assert finalization.outcome is Outcome.FAILED
     assert finalization.detail == "ExecutionError"
-    assert finalization.states[-2] is RunState.CONFIGURED
+    assert finalization.states[-2] is RunState.PREPARED
     assert executor.stops == 0
     assert publisher.published == []
 
