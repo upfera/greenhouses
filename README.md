@@ -133,7 +133,11 @@ The managed comment carries the hidden marker
 `<!-- greenhouses:triage ref=<ref> revision=<revision> fence=<fence> -->`. Only a
 comment authored by the App's bot user counts as managed; a marker in someone
 else's comment is ignored. The comment is created once and then edited in place,
-and a scan of an unchanged issue is a duplicate trigger that writes nothing.
+and a scan of an unchanged issue is a duplicate trigger that writes nothing. If
+an issue returns to a previously seen revision after the managed comment moved to
+another revision, the scan runs that revision again as a distinct occurrence and
+edits the same comment back to the issue's current revision; the publication key
+stays the operation, reference and revision, so the effect remains deduplicated.
 
 ### Timer example
 
@@ -207,7 +211,11 @@ clock with a common time base across processes.
 - Each finalized event updates the item's sequence high-water mark in the same
   transaction as its outcome. A distinct event at or below that mark is superseded.
   Scans instead use the item reference and revision as their key and start at
-  sequence zero; a changed revision is new work, independent of the event mark.
+  sequence zero; a changed revision is new work, independent of the event mark. A
+  scan that must run a previously seen revision again (for example, to converge an
+  external effect that moved on) supplies a non-empty occurrence identity in the
+  trigger, giving that occurrence its own durable claim while the trigger still
+  names the same revision and the publication key is unchanged.
 - A higher sequence can take over a live lease. Ownership is checked by run ID and
   fence immediately before publication. The execution budget starts at acquisition,
   must be shorter than the lease duration, and bounds the publisher client's wait.

@@ -175,6 +175,11 @@ def scan_triage(
     artifacts = InMemoryArtifactStore()
     lines: list[ScanLine] = []
     for item in provider.list_open_issues():
+        trigger = scan_trigger(item)
+        if store.get(trigger.key) is not None:
+            managed = provider.managed_state(item.reference)
+            if managed is not None and managed[0] != item.revision:
+                trigger = scan_trigger(item, occurrence=str(managed[1]))
         ports = Ports(
             source=provider,
             role=TriageRole(),
@@ -185,7 +190,7 @@ def scan_triage(
             clock=resolved_clock,
             leases=store,
         )
-        finalization = run(scan_trigger(item), ports, budget, config=run_config, redactor=redactor)
+        finalization = run(trigger, ports, budget, config=run_config, redactor=redactor)
         if finalization is None:  # pragma: no cover - an unfinished duplicate is not final
             lines.append(ScanLine(item.reference.id, Outcome.FAILED.value))
             continue

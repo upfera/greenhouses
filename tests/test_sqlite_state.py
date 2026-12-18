@@ -14,7 +14,14 @@ from threading import Barrier
 import pytest
 
 from greenhouses.adapters.sqlite import SQLiteStore
-from greenhouses.core import Finalization, Outcome, RunState, TransitionError, event_trigger
+from greenhouses.core import (
+    Finalization,
+    Outcome,
+    RunState,
+    TransitionError,
+    event_trigger,
+    scan_trigger,
+)
 from greenhouses.fakes import sample_work_item
 
 
@@ -32,6 +39,17 @@ def test_finalization_is_durable_and_cannot_be_replaced(tmp_path: Path) -> None:
         reopened.finalize(trigger.key, Finalization(Outcome.PUBLISHED, (RunState.FINALIZED,)))
     assert reopened.get(trigger.key) == failed
     assert reopened.last_finalized_sequence(trigger.reference) == 10
+
+
+def test_scan_occurrence_is_persisted_and_reconstructed(tmp_path: Path) -> None:
+    path = tmp_path / "runs.sqlite"
+    store = SQLiteStore(path)
+    trigger = scan_trigger(sample_work_item(), occurrence="fence-2")
+    record, created = store.begin(trigger)
+    assert created and record.trigger == trigger
+    reopened = SQLiteStore(path)
+    assert reopened.begin(trigger) == (record, False)
+    assert reopened.unfinished(trigger.reference) == (record,)
 
 
 def _claim(path: Path, barrier: ProcessBarrier, results: Queue[bool]) -> None:

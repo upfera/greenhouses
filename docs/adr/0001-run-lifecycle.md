@@ -38,7 +38,8 @@ of any claimed key does not restart the lifecycle. A failed storage write does
 not return the `finalized` state.
 
 The runtime re-reads the outside world at both ends of the run. A scan trigger's key
-is the revision the scan saw. Once the item is resolved, the runtime verifies that
+is the revision the scan saw, plus an optional occurrence identity when a previously
+seen revision is executed again. Once the item is resolved, the runtime verifies that
 the source returned the item the trigger named, that the item's own revision still
 describes its content, and, for a scan, that the item still derives the key it was
 keyed with. Just before the side effect, the `validated` step reads the item again

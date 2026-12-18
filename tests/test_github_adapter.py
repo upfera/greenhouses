@@ -391,6 +391,15 @@ def test_comment_action_reads_creation_and_edit_timestamps() -> None:
     assert provider.comment_action(item) == "updated"
 
 
+def test_managed_state_returns_the_app_comment_revision_and_fence() -> None:
+    item = _item("1")
+    marker = f"<!-- greenhouses:triage ref=1 revision={item.revision} fence=9 -->"
+    provider, _ = _provider([_document([_comment(marker, login="someone")])])
+    assert provider.managed_state(item.reference) is None
+    provider, _ = _provider([_document([_comment(marker)])])
+    assert provider.managed_state(item.reference) == (item.revision, 9)
+
+
 def test_publish_refuses_wrong_identity_and_missing_comment() -> None:
     item = _item()
     provider, _ = _provider()

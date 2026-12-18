@@ -234,3 +234,74 @@ def test_executor_failures_end_that_issue_failed_and_scan_continues(tmp_path: Pa
     assert fake.issue_comments(2) == []
     assert len(_managed(fake, 3)) == 1
     assert len(executor.requests) == 3
+
+
+def test_restored_revision_converges_the_single_managed_comment(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    fake.add_issue(1, title="Issue 1")
+    config = make_config(tmp_path, fake)
+    first_revision = issue_revision(title="Issue 1")
+    assert [(line.outcome, line.action) for line in _scan(config, fake, FakeExecutor())] == [
+        ("published", "created")
+    ]
+    comment_id = _managed(fake, 1)[0]["id"]
+    fake.edit_issue(1, title="Edited issue")
+    edited_revision = issue_revision(title="Edited issue")
+    assert [(line.outcome, line.action) for line in _scan(config, fake, FakeExecutor())] == [
+        ("published", "updated")
+    ]
+    fake.edit_issue(1, title="Issue 1")
+    assert [(line.outcome, line.action) for line in _scan(config, fake, FakeExecutor())] == [
+        ("published", "updated")
+    ]
+    comments = _managed(fake, 1)
+    assert len(comments) == 1 and comments[0]["id"] == comment_id
+    body = str(comments[0]["body"])
+    assert first_revision in body
+    assert edited_revision not in body
+    # A second round trip to the edited revision and back also gets a distinct
+    # occurrence rather than colliding with the first return to that revision.
+    fake.edit_issue(1, title="Edited issue")
+    assert [(line.outcome, line.action) for line in _scan(config, fake, FakeExecutor())] == [
+        ("published", "updated")
+    ]
+    fake.edit_issue(1, title="Issue 1")
+    assert [(line.outcome, line.action) for line in _scan(config, fake, FakeExecutor())] == [
+        ("published", "updated")
+    ]
+    comments = _managed(fake, 1)
+    assert len(comments) == 1 and comments[0]["id"] == comment_id
+    assert first_revision in str(comments[0]["body"])
+    writes = len(_comment_writes(fake))
+    quiet = FakeExecutor()
+    second = _scan(config, fake, quiet)
+    assert [(line.outcome) for line in second] == ["published"]
+    assert len(_comment_writes(fake)) == writes
+    assert quiet.requests == []
+
+
+def test_a_failed_old_revision_still_converges_when_it_returns(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    fake.add_issue(1, title="Issue 1")
+    config = make_config(tmp_path, fake)
+    assert _scan(config, fake, FakeExecutor(failures={"1"}))[0].outcome == "failed"
+    assert fake.issue_comments(1) == []
+    fake.edit_issue(1, title="Edited issue")
+    assert _scan(config, fake, FakeExecutor())[0].action == "created"
+    fake.edit_issue(1, title="Issue 1")
+    lines = _scan(config, fake, FakeExecutor())
+    assert [(line.outcome, line.action) for line in lines] == [("published", "updated")]
+    comments = _managed(fake, 1)
+    assert len(comments) == 1
+    assert issue_revision(title="Issue 1") in str(comments[0]["body"])
+
+
+def test_a_failed_scan_without_a_comment_remains_a_duplicate_trigger(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    fake.add_issue(1, title="Issue 1")
+    config = make_config(tmp_path, fake)
+    assert _scan(config, fake, FakeExecutor(failures={"1"}))[0].outcome == "failed"
+    quiet = FakeExecutor()
+    assert _scan(config, fake, quiet)[0].outcome == "failed"
+    assert quiet.requests == []
+    assert fake.issue_comments(1) == []

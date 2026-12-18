@@ -422,6 +422,13 @@ class GitHubProvider:
             fence=publication.fence,
         )
 
+    def managed_state(self, reference: WorkItemRef) -> tuple[str, int] | None:
+        """Return the App-authored managed comment's revision and fence, if any."""
+        managed = self._managed(reference, deadline=_deadline(self._timeout))
+        if managed is None:
+            return None
+        return managed[1], managed[2]
+
     def comment_action(self, item: WorkItem) -> str:
         """Describe the managed comment's last change for an outcome line."""
         managed = self._managed(item.reference, deadline=_deadline(self._timeout))
