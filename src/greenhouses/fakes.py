@@ -107,9 +107,10 @@ class InMemoryPublisher:
 
     def publish(self, publication: Publication, *, timeout: float) -> PublicationResult:
         with self._lock:
+            payload = _logical_payload(publication)
             recorded = self.records.get(publication.key)
             if recorded is not None:
-                if self._payloads[publication.key] != _logical_payload(publication):
+                if self._payloads[publication.key] != payload:
                     raise DeniedError(
                         f"publication key {publication.key!r} has a different logical payload"
                     )
@@ -123,21 +124,38 @@ class InMemoryPublisher:
                 fence=publication.fence,
             )
             self.records[publication.key] = result
-            self._payloads[publication.key] = _logical_payload(publication)
+            self._payloads[publication.key] = payload
             self._highest_fences[publication.item.reference] = publication.fence
             self.identities.append(publication.identity)
             self.timeouts.append(timeout)
-            self.published.append((publication.item, publication.artifact))
+            self.published.append(_snapshot(publication.item, publication.artifact))
             return result
 
 
 def _logical_payload(publication: Publication) -> tuple[object, ...]:
-    """Return the fields that must match when a publication key is retried."""
+    """Return an immutable snapshot of the fields a retried key must match."""
+    item = publication.item
+    artifact = publication.artifact
     return (
         publication.operation,
-        publication.item,
+        item.reference,
+        item.revision,
+        _content_snapshot(item.content),
         publication.identity,
-        publication.artifact,
+        artifact.version,
+        artifact.summary,
+        _content_snapshot(artifact.content),
+    )
+
+
+def _content_snapshot(content: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    return tuple(sorted(content.items()))
+
+
+def _snapshot(item: WorkItem, artifact: ResultArtifact) -> tuple[WorkItem, ResultArtifact]:
+    return (
+        WorkItem(item.reference, item.revision, dict(item.content)),
+        ResultArtifact(artifact.version, artifact.summary, dict(artifact.content)),
     )
 
 

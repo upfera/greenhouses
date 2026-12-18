@@ -75,6 +75,36 @@ def test_same_key_with_a_different_payload_is_an_idempotency_conflict() -> None:
     assert publisher.published == [(_ITEM, _ARTIFACT)]
 
 
+@pytest.mark.parametrize("mutate", ["item", "artifact"])
+def test_mutating_a_payload_after_publication_is_still_a_conflict(mutate: str) -> None:
+    content = {"a": "b"}
+    item = WorkItem(
+        reference=WorkItemRef("mutable"), revision=revision_of(content), content=content
+    )
+    artifact_content = {"a": "b"}
+    artifact = ResultArtifact(version="1", summary="s", content=artifact_content)
+    publisher = InMemoryPublisher()
+    first = _publication(item=item, artifact=artifact, fence=1)
+    pub_list = publisher.publish(first, timeout=10)
+    if mutate == "item":
+        content["a"] = "changed"
+    else:
+        artifact_content["a"] = "changed"
+    changed = Publication(
+        key=first.key,
+        operation=first.operation,
+        item=item,
+        identity=first.identity,
+        artifact=artifact,
+        fence=2,
+    )
+    with pytest.raises(DeniedError, match="different logical payload"):
+        publisher.publish(changed, timeout=10)
+    assert pub_list == publisher.records[first.key]
+    assert publisher.published[0][0].content == {"a": "b"}
+    assert publisher.published[0][1].content == {"a": "b"}
+
+
 def test_concurrent_same_key_retries_create_one_external_effect() -> None:
     publisher = InMemoryPublisher()
     publication = _publication(fence=1)
