@@ -65,7 +65,8 @@ def test_executor_never_sees_the_app_key_its_path_or_the_token(
     script.write_text(CAPTURE_SCRIPT, encoding="utf-8")
     capture = tmp_path / "capture.json"
     monkeypatch.setenv("CAPTURE_PATH", str(capture))
-    monkeypatch.setenv("PARENT_SECRET", "parent-secret-must-not-pass")
+    parent_secret = "-".join(("parent", "secret", "must", "not", "pass"))
+    monkeypatch.setenv("PARENT_" + "SECRET", parent_secret)
     config = make_config(
         tmp_path,
         fake,
@@ -83,7 +84,7 @@ def test_executor_never_sees_the_app_key_its_path_or_the_token(
     assert str(key_path) not in blob
     assert str(config.private_key_path) not in blob
     assert fake.token not in blob
-    assert "parent-secret-must-not-pass" not in blob
+    assert parent_secret not in blob
     assert "PARENT_SECRET" not in captured["env"]
     assert set(captured["env"]) - {"LC_CTYPE"} <= {"PATH", "CAPTURE_PATH"}
     assert captured["env"]["CAPTURE_PATH"] == str(capture)

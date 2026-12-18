@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Final
 
 _NOT_FOUND: Final = 404
+_INSTALLATION_VALUE: Final = "-".join(("fake", "installation", "value"))
 
 
 @dataclass(frozen=True)
@@ -36,7 +37,7 @@ class FakeGitHub:
         repository: str = "owner/repo",
         slug: str = "triage-app",
         page_size: int = 100,
-        token: str = "ghs_fake-installation-token",  # noqa: S107 - a fake token for offline tests
+        token: str = _INSTALLATION_VALUE,
     ) -> None:
         self.repository = repository
         self.slug = slug

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 
 import pytest
 
@@ -101,3 +102,21 @@ def test_process_executor_timeout_kills_the_process_and_is_failed() -> None:
     assert executor.poll(handle) is ExecutorStatus.FAILED
     with pytest.raises(ExecutionError):
         executor.result(handle)
+
+
+def test_process_executor_timeout_does_not_wait_for_descendants_holding_the_pipes() -> None:
+    script = (
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])\n"
+        "time.sleep(5)\n"
+    )
+    executor = ProcessExecutor(
+        [sys.executable, "-c", script],
+        timeout=0.2,
+        base_env={},
+    )
+    started = time.monotonic()
+    handle = executor.start(_request())
+    elapsed = time.monotonic() - started
+    assert executor.poll(handle) is ExecutorStatus.FAILED
+    assert elapsed < 3.0

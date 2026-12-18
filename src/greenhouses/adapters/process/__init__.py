@@ -7,12 +7,14 @@ names the operator allowed; its arguments are the configured command.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import IO, Final, cast
 
 from greenhouses.core import ExecutionError, ExecutionRequest, ExecutorStatus
 
@@ -26,6 +28,18 @@ class _Handle:
 
     status: ExecutorStatus
     output: str
+
+
+def _terminate(process: subprocess.Popen[str]) -> None:
+    """Kill the executor and its process group without waiting on inherited pipes."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.kill()
+    with contextlib.suppress(BrokenPipeError):
+        cast(IO[str], process.stdin).close()
+    cast(IO[str], process.stdout).close()
+    cast(IO[str], process.stderr).close()
+    process.wait()
 
 
 def _request_document(request: ExecutionRequest) -> dict[str, object]:
@@ -78,13 +92,13 @@ class ProcessExecutor:
             stderr=subprocess.PIPE,
             text=True,
             env=environment,
+            start_new_session=True,
         )
         handle = str(len(self._handles) + 1)
         try:
             stdout, _ = process.communicate(payload, timeout=self._timeout)
         except subprocess.TimeoutExpired:
-            process.kill()
-            process.communicate()
+            _terminate(process)
             self._handles[handle] = _Handle(ExecutorStatus.FAILED, "")
             return handle
         succeeded = process.returncode == 0

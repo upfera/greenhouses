@@ -11,6 +11,7 @@ author is the App's bot user.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections.abc import Mapping
@@ -34,8 +35,8 @@ API_ROOT: Final = "https://api.github.com"
 _ACCEPT: Final = "application/vnd.github+json"
 _API_VERSION: Final = "2022-11-28"
 _MARKER: Final = re.compile(
-    r"<!-- greenhouses:triage ref=(?P<ref>\S+) "
-    r"revision=(?P<revision>\S+) fence=(?P<fence>\d+) -->"
+    r"(?:^|\n)<!-- greenhouses:triage ref=(?P<ref>\S+) "
+    r"revision=(?P<revision>\S+) fence=(?P<fence>\d+) -->\s*\Z"
 )
 _NEXT_LINK: Final = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 
@@ -71,15 +72,30 @@ class HttpRequest(Protocol):
     ) -> HttpResponse: ...
 
 
+def _marker_match(body: str) -> re.Match[str] | None:
+    return _MARKER.search(body)
+
+
 def _marker_text(reference: str, revision: str, fence: int) -> str:
     return f"<!-- greenhouses:triage ref={reference} revision={revision} fence={fence} -->"
 
 
 def _parse_marker(body: str) -> tuple[str, str, int] | None:
-    match = _MARKER.search(body)
+    match = _marker_match(body)
     if match is None:
         return None
     return match.group("ref"), match.group("revision"), int(match.group("fence"))
+
+
+def _deadline(timeout: float) -> float:
+    return time.monotonic() + timeout
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if not 0 < remaining < math.inf:
+        raise GitHubError("the GitHub request deadline is spent")
+    return remaining
 
 
 def _header(headers: Mapping[str, str], name: str) -> str | None:
@@ -104,7 +120,7 @@ def _app_jwt(app_id: str, private_key: str) -> str:
 
 
 def _comment_text(body: str) -> str:
-    match = _MARKER.search(body)
+    match = _marker_match(body)
     if match is None:
         return body
     return body[: match.start()].rstrip("\n")
@@ -151,16 +167,22 @@ class GitHubProvider:
 
     def authenticate(self) -> SecretValue:
         """Exchange the App JWT for an installation token for the repository."""
+        deadline = _deadline(self._timeout)
         app_jwt = _app_jwt(self._app_id, self._private_key.reveal())
         app = self._object(
-            self._json("GET", f"{API_ROOT}/app", timeout=self._timeout, token=app_jwt)
+            self._json(
+                "GET",
+                f"{API_ROOT}/app",
+                timeout=_remaining(deadline),
+                token=app_jwt,
+            )
         )
         slug = self._field(app, "slug")
         installation = self._object(
             self._json(
                 "GET",
                 f"{API_ROOT}/repos/{self._repository}/installation",
-                timeout=self._timeout,
+                timeout=_remaining(deadline),
                 token=app_jwt,
             )
         )
@@ -169,7 +191,7 @@ class GitHubProvider:
             self._json(
                 "POST",
                 f"{API_ROOT}/app/installations/{installation_id}/access_tokens",
-                timeout=self._timeout,
+                timeout=_remaining(deadline),
                 token=app_jwt,
                 body={},
             )
@@ -238,11 +260,11 @@ class GitHubProvider:
     ) -> object:
         return self._decode(self._send(method, url, timeout=timeout, token=token, body=body))
 
-    def _pages(self, url: str, *, timeout: float, token: str) -> list[object]:
+    def _pages(self, url: str, *, deadline: float, token: str) -> list[object]:
         entries: list[object] = []
         next_url: str | None = url
         while next_url is not None:
-            response = self._send("GET", next_url, timeout=timeout, token=token)
+            response = self._send("GET", next_url, timeout=_remaining(deadline), token=token)
             document = self._decode(response)
             if not isinstance(document, list):
                 raise GitHubError("GitHub returned a non-list page")
@@ -285,7 +307,8 @@ class GitHubProvider:
             f"?state=open&per_page={self._per_page}&page=1"
         )
         items: list[WorkItem] = []
-        for entry in self._pages(url, timeout=self._timeout, token=token):
+        deadline = _deadline(self._timeout)
+        for entry in self._pages(url, deadline=deadline, token=token):
             if isinstance(entry, Mapping) and "pull_request" not in entry:
                 items.append(self._to_work_item(entry))
         return tuple(items)
@@ -300,22 +323,22 @@ class GitHubProvider:
         )
         return self._to_work_item(self._object(document))
 
-    def _comments(self, reference: WorkItemRef, *, timeout: float) -> list[Mapping[str, object]]:
+    def _comments(self, reference: WorkItemRef, *, deadline: float) -> list[Mapping[str, object]]:
         token = self._token_text()
         url = (
             f"{API_ROOT}/repos/{self._repository}/issues/{reference.id}/comments"
             f"?per_page={self._per_page}&page=1"
         )
         comments: list[Mapping[str, object]] = []
-        for entry in self._pages(url, timeout=timeout, token=token):
+        for entry in self._pages(url, deadline=deadline, token=token):
             if isinstance(entry, Mapping):
                 comments.append(entry)
         return comments
 
     def _managed(
-        self, reference: WorkItemRef, *, timeout: float
+        self, reference: WorkItemRef, *, deadline: float
     ) -> tuple[Mapping[str, object], str, int] | None:
-        for comment in self._comments(reference, timeout=timeout):
+        for comment in self._comments(reference, deadline=deadline):
             user = comment.get("user")
             if not isinstance(user, Mapping) or user.get("login") != self._bot_login:
                 continue
@@ -340,7 +363,8 @@ class GitHubProvider:
         revision = publication.item.revision
         marker = _marker_text(reference.id, revision, publication.fence)
         body = f"{comment_text}\n\n{marker}"
-        managed = self._managed(reference, timeout=timeout)
+        deadline = _deadline(timeout)
+        managed = self._managed(reference, deadline=deadline)
         if managed is not None:
             comment, previous_revision, previous_fence = managed
             if previous_revision == revision:
@@ -359,7 +383,7 @@ class GitHubProvider:
             self._json(
                 "PATCH",
                 f"{API_ROOT}/repos/{self._repository}/issues/comments/{comment_id}",
-                timeout=timeout,
+                timeout=_remaining(deadline),
                 token=token,
                 body={"body": body},
             )
@@ -370,7 +394,7 @@ class GitHubProvider:
             self._json(
                 "POST",
                 f"{API_ROOT}/repos/{self._repository}/issues/{reference.id}/comments",
-                timeout=timeout,
+                timeout=_remaining(deadline),
                 token=token,
                 body={"body": body},
             )
@@ -384,7 +408,7 @@ class GitHubProvider:
 
     def comment_action(self, item: WorkItem) -> str:
         """Describe the managed comment's last change for an outcome line."""
-        managed = self._managed(item.reference, timeout=self._timeout)
+        managed = self._managed(item.reference, deadline=_deadline(self._timeout))
         if managed is None:
             return "updated"
         return _comment_action(managed[0])

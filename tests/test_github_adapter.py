@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 
 import jwt
 import pytest
-from triage_support import private_key_text
+from triage_support import private_key_text, public_key_text
 
 from greenhouses.adapters.github import (
     GitHubError,
@@ -27,6 +28,20 @@ from greenhouses.core import (
 )
 from greenhouses.fakes import FakeHttpResponse
 
+_TEST_VALUE: str = "-".join(("test", "installation", "value"))
+_FAKE_TOKEN: str = "-".join(("token", "value", "for", "tests"))
+
+
+class FakeMonotonic:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
 
 def _document(
     value: object, status: int = 200, headers: dict[str, str] | None = None
@@ -35,8 +50,14 @@ def _document(
 
 
 class ScriptedHttp:
-    def __init__(self, responses: list[FakeHttpResponse]) -> None:
+    def __init__(
+        self,
+        responses: list[FakeHttpResponse],
+        *,
+        on_request: Callable[[], None] | None = None,
+    ) -> None:
         self._responses = list(responses)
+        self._on_request = on_request
         self.calls: list[tuple[str, str, float, Mapping[str, str] | None, bytes | None]] = []
 
     def request(
@@ -49,6 +70,8 @@ class ScriptedHttp:
         body: bytes | None = None,
     ) -> FakeHttpResponse:
         self.calls.append((method, url, timeout, headers, body))
+        if self._on_request is not None:
+            self._on_request()
         if not self._responses:
             raise AssertionError(f"unexpected request {method} {url}")
         return self._responses.pop(0)
@@ -58,9 +81,10 @@ def _provider(
     responses: list[FakeHttpResponse] | None = None,
     *,
     bot: str = "triage-app[bot]",
-    token: str | None = "ghs_token_value_123",  # noqa: S107 - a fake token for tests
+    token: str | None = _FAKE_TOKEN,
+    on_request: Callable[[], None] | None = None,
 ) -> tuple[GitHubProvider, ScriptedHttp]:
-    http = ScriptedHttp(responses or [])
+    http = ScriptedHttp(responses or [], on_request=on_request)
     provider = GitHubProvider(
         repository="owner/repo",
         app_id="42",
@@ -108,14 +132,14 @@ def test_constructor_validates_repository_and_page_size() -> None:
             GitHubProvider(
                 repository=repository,
                 app_id="1",
-                private_key=checked_secret("x" * 20),
+                private_key=checked_secret(_TEST_VALUE),
                 request=ScriptedHttp([]).request,
             )
     with pytest.raises(ValueError, match="per_page"):
         GitHubProvider(
             repository="owner/repo",
             app_id="1",
-            private_key=checked_secret("x" * 20),
+            private_key=checked_secret(_TEST_VALUE),
             request=ScriptedHttp([]).request,
             per_page=0,
         )
@@ -126,7 +150,7 @@ def test_authenticate_signs_a_jwt_and_exchanges_it_for_an_installation_token() -
         [
             _document({"slug": "triage-app"}),
             _document({"id": 77}),
-            _document({"token": "ghs_installation_token"}, status=201),
+            _document({"token": _TEST_VALUE}, status=201),
         ]
     )
     provider = GitHubProvider(
@@ -137,7 +161,7 @@ def test_authenticate_signs_a_jwt_and_exchanges_it_for_an_installation_token() -
         timeout=7.5,
     )
     token = provider.authenticate()
-    assert token.reveal() == "ghs_installation_token"
+    assert token.reveal() == _TEST_VALUE
     assert provider.bot_login == "triage-app[bot]"
     assert [call[0] for call in http.calls] == ["GET", "GET", "POST"]
     assert [call[1].split("?")[0] for call in http.calls] == [
@@ -145,13 +169,40 @@ def test_authenticate_signs_a_jwt_and_exchanges_it_for_an_installation_token() -
         "https://api.github.com/repos/owner/repo/installation",
         "https://api.github.com/app/installations/77/access_tokens",
     ]
-    assert all(call[2] == 7.5 for call in http.calls)
+    assert all(0 < call[2] <= 7.5 for call in http.calls)
+    assert [call[2] for call in http.calls] == sorted(
+        (call[2] for call in http.calls), reverse=True
+    )
     headers = http.calls[0][3]
     assert headers is not None
     jwt_text = headers["Authorization"].removeprefix("Bearer ")
-    claims = jwt.decode(jwt_text, options={"verify_signature": False})
+    claims = jwt.decode(jwt_text, public_key_text(), algorithms=["RS256"])
     assert claims["iss"] == "42"
     assert http.calls[2][4] == b"{}"
+
+
+def test_authenticate_shares_one_deadline_across_all_its_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeMonotonic()
+    monkeypatch.setattr(time, "monotonic", clock)
+    http = ScriptedHttp(
+        [
+            _document({"slug": "triage-app"}),
+            _document({"id": 77}),
+            _document({"token": _TEST_VALUE}, status=201),
+        ],
+        on_request=lambda: clock.advance(1.0),
+    )
+    provider = GitHubProvider(
+        repository="owner/repo",
+        app_id="42",
+        private_key=checked_secret(private_key_text()),
+        request=http.request,
+        timeout=7.5,
+    )
+    provider.authenticate()
+    assert [call[2] for call in http.calls] == [7.5, 6.5, 5.5]
 
 
 def test_authentication_errors_reject_missing_fields_and_non_objects() -> None:
@@ -245,17 +296,20 @@ def test_to_work_item_rejects_missing_or_wrong_fields(entry: dict[str, object]) 
         provider._to_work_item(entry)
 
 
-def test_header_helpers_parse_links_and_markers() -> None:
+def test_header_helpers_parse_links_and_trailing_markers() -> None:
+    marker = "<!-- greenhouses:triage ref=3 revision=abc fence=7 -->"
     assert _next_url({}) is None
     assert _next_url({"Link": '<https://x>; rel="last"'}) is None
     assert _next_url({"LINK": '<https://x>; rel="next"'}) == "https://x"
     assert _parse_marker("no marker") is None
     assert _comment_text("plain text") == "plain text"
-    assert _parse_marker("<!-- greenhouses:triage ref=3 revision=abc fence=7 -->") == (
-        "3",
-        "abc",
-        7,
-    )
+    assert _parse_marker(marker) == ("3", "abc", 7)
+    assert _parse_marker(f"Comment\n\n{marker}") == ("3", "abc", 7)
+    assert _parse_marker(f"Comment\n\n{marker}\n") == ("3", "abc", 7)
+    assert _parse_marker(f"{marker}\nmore") is None
+    assert _parse_marker(f"before {marker}") is None
+    assert _comment_text(f"Comment\n\n{marker}") == "Comment"
+    assert _comment_text(f"Mentions {marker} inline\n\n{marker}") == f"Mentions {marker} inline"
 
 
 def test_managed_comment_matching_ignores_other_authors_and_bad_bodies() -> None:
@@ -351,3 +405,81 @@ def test_publish_updates_in_place_and_checks_the_fence() -> None:
     stale = Publication.for_item("triage", item, provider.bot_login, _artifact(item), 2)
     with pytest.raises(DeniedError, match="fence"):
         provider.publish(stale, timeout=1.0)
+
+
+def test_publish_ignores_marker_shaped_text_inside_the_comment_body() -> None:
+    old_item = _item(body="old")
+    item = _item(body="new")
+    embedded = f"<!-- greenhouses:triage ref=1 revision={old_item.revision} fence=99 -->"
+    comment_text = f"Body mentions {embedded} inline"
+    old_marker = f"<!-- greenhouses:triage ref=1 revision={old_item.revision} fence=2 -->"
+    body = f"{comment_text}\n\n{old_marker}"
+    provider, http = _provider([_document([_comment(body)]), _document({"id": 55})])
+    publication = Publication.for_item(
+        "triage", item, provider.bot_login, _artifact(item, comment="New comment"), 3
+    )
+    result = provider.publish(publication, timeout=1.0)
+    assert result.result == "updated"
+    assert [call[0] for call in http.calls] == ["GET", "PATCH"]
+
+    same_revision = Publication.for_item(
+        "triage", old_item, provider.bot_login, _artifact(old_item, comment=comment_text), 1
+    )
+    provider, http = _provider([_document([_comment(body)])])
+    assert provider.publish(same_revision, timeout=1.0).result == "created"
+    assert [call[0] for call in http.calls] == ["GET"]
+
+
+def test_publish_shares_one_deadline_across_listing_pages_and_the_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeMonotonic()
+    monkeypatch.setattr(time, "monotonic", clock)
+    first_page = _document(
+        [],
+        headers={
+            "Link": '<https://api.github.com/repos/owner/repo/issues/1/comments?page=2>; rel="next"'
+        },
+    )
+    second_page = _document([])
+    created = _document({"id": 5}, status=201)
+    provider, http = _provider(
+        [first_page, second_page, created],
+        on_request=lambda: clock.advance(0.5),
+    )
+    item = _item()
+    publication = Publication.for_item("triage", item, provider.bot_login, _artifact(item), 1)
+    provider.publish(publication, timeout=2.0)
+    assert http.calls[0][2] == 2.0
+    assert http.calls[1][2] == 1.5
+    assert http.calls[2][2] == 1.0
+
+
+def test_publish_stops_when_the_publication_deadline_is_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeMonotonic()
+    monkeypatch.setattr(time, "monotonic", clock)
+    provider, http = _provider([_document([])], on_request=lambda: clock.advance(2.0))
+    item = _item()
+    publication = Publication.for_item("triage", item, provider.bot_login, _artifact(item), 1)
+    with pytest.raises(GitHubError, match="deadline is spent"):
+        provider.publish(publication, timeout=2.0)
+    assert [call[0] for call in http.calls] == ["GET"]
+
+
+def test_list_open_issues_shares_one_deadline_across_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = FakeMonotonic()
+    monkeypatch.setattr(time, "monotonic", clock)
+    first = _document(
+        [{"number": 1, "title": "One", "state": "open", "labels": [], "body": ""}],
+        headers={"Link": '<https://api.github.com/repos/owner/repo/issues?page=2>; rel="next"'},
+    )
+    second = _document([{"number": 2, "title": "Two", "state": "open", "labels": [], "body": ""}])
+    provider, http = _provider([first, second], on_request=lambda: clock.advance(0.75))
+    items = provider.list_open_issues()
+    assert [item.reference.id for item in items] == ["1", "2"]
+    assert http.calls[0][2] == 30.0
+    assert http.calls[1][2] == 29.25

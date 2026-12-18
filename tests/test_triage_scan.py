@@ -131,6 +131,42 @@ def test_edit_updates_the_same_comment_and_ignores_a_foreign_marker(tmp_path: Pa
     assert len(_managed(fake, 3)) == 1
 
 
+def test_marker_shaped_text_in_the_comment_does_not_shadow_the_managed_marker(
+    tmp_path: Path,
+) -> None:
+    fake = FakeGitHub()
+    fake.add_issue(1, title="Issue")
+    old_revision = issue_revision(title="Issue")
+    embedded = f"<!-- greenhouses:triage ref=1 revision={old_revision} fence=999 -->"
+    comment = f"Triage text\n\n{embedded}"
+    config = make_config(tmp_path, fake)
+    first = _scan(
+        config,
+        fake,
+        FakeExecutor(artifacts={"1": triage_artifact_text("1", old_revision, comment)}),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in first] == [
+        ("1", "published", "created")
+    ]
+    old_comment = _managed(fake, 1)[0]
+    fake.edit_issue(1, title="Edited")
+    new_revision = issue_revision(title="Edited")
+    second = _scan(
+        config,
+        fake,
+        FakeExecutor(artifacts={"1": triage_artifact_text("1", new_revision, comment)}),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in second] == [
+        ("1", "published", "updated")
+    ]
+    managed = _managed(fake, 1)
+    assert len(managed) == 1
+    assert managed[0]["id"] == old_comment["id"]
+    body = str(managed[0]["body"])
+    assert embedded in body
+    assert body.endswith(f"revision={new_revision} fence=2 -->")
+
+
 def test_closed_or_edited_issue_between_snapshot_and_publication_is_stale(
     tmp_path: Path,
 ) -> None:
