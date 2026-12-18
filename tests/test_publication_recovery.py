@@ -19,6 +19,7 @@ from greenhouses.core import (
     RunRecord,
     RunState,
     RunStateStore,
+    TransitionError,
     WorkItemRef,
     event_trigger,
     parse_artifact,
@@ -78,6 +79,31 @@ class _TimeoutPublisher(InMemoryPublisher):
 class _RejectingReleaseRun(InMemoryLeaseStore):
     def release_run(self, item: WorkItemRef, run_id: str) -> None:
         raise RuntimeError("release failed")
+
+
+class _LostFinalizationRaceStore(InMemoryRunStateStore):
+    """Models another delivery finalizing the old record just before this one."""
+
+    def __init__(self, lost_key: str) -> None:
+        super().__init__()
+        self._lost_key = lost_key
+
+    def finalize(self, run_id: str, finalization: Finalization) -> None:
+        if run_id == self._lost_key:
+            super().finalize(run_id, finalization)
+            raise TransitionError("the run does not exist or is already finalized")
+        super().finalize(run_id, finalization)
+
+
+class _UnrecordedFinalizationErrorStore(InMemoryRunStateStore):
+    def __init__(self, failing_key: str) -> None:
+        super().__init__()
+        self._failing_key = failing_key
+
+    def finalize(self, run_id: str, finalization: Finalization) -> None:
+        if run_id == self._failing_key:
+            raise TransitionError("the run does not exist or is already finalized")
+        super().finalize(run_id, finalization)
 
 
 def test_runtime_publication_carries_stable_key_and_lease_fence() -> None:
@@ -213,6 +239,45 @@ def test_recovery_leaves_live_and_non_higher_unfinished_records(tmp_path: Path) 
     low = run(event_trigger(item.reference, 1), ports2)
     assert low.outcome is Outcome.PUBLISHED
     assert store2.get(high.key) is None
+
+
+def test_recovery_lost_finalization_race_lets_delivery_proceed() -> None:
+    item = sample_work_item()
+    clock = ManualClock()
+    old = event_trigger(item.reference, 1)
+    runs = _LostFinalizationRaceStore(old.key)
+    leases = InMemoryLeaseStore()
+    runs.begin(old)
+    held = leases.acquire(old, 10, clock)
+    assert held is not None
+    clock.now_at = held.expires_at
+    publisher = InMemoryPublisher()
+    ports = replace(sample_ports(), runs=runs, leases=leases, clock=clock, publisher=publisher)
+    result = run(event_trigger(item.reference, 2), ports)
+    assert result.outcome is Outcome.PUBLISHED
+    assert runs.get(old.key) == Finalization(Outcome.FAILED, (RunState.FINALIZED,))
+    assert runs.last_finalized_sequence(item.reference) == 2
+    assert len(publisher.published) == 1
+    assert not leases.is_expired(item.reference, old.key, clock)
+
+
+def test_recovery_transition_error_without_a_record_fails_delivery() -> None:
+    item = sample_work_item()
+    clock = ManualClock()
+    old = event_trigger(item.reference, 1)
+    runs = _UnrecordedFinalizationErrorStore(old.key)
+    leases = InMemoryLeaseStore()
+    runs.begin(old)
+    held = leases.acquire(old, 10, clock)
+    assert held is not None
+    clock.now_at = held.expires_at
+    publisher = InMemoryPublisher()
+    ports = replace(sample_ports(), runs=runs, leases=leases, clock=clock, publisher=publisher)
+    result = run(event_trigger(item.reference, 2), ports)
+    assert result.outcome is Outcome.FAILED
+    assert result.detail == "TransitionError"
+    assert runs.get(old.key) is None
+    assert publisher.published == []
 
 
 def test_recovery_release_failure_is_best_effort() -> None:

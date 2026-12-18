@@ -30,6 +30,7 @@ from greenhouses.core import (
     SourceError,
     StaleError,
     SupersededError,
+    TransitionError,
     Trigger,
     TriggerSource,
     WorkItem,
@@ -463,9 +464,13 @@ def _recover(run: _Run) -> None:
             run.trigger.reference, record.trigger.key, run.ports.clock
         ):
             continue
-        run.ports.runs.finalize(
-            record.trigger.key, Finalization(Outcome.FAILED, (RunState.FINALIZED,))
-        )
+        try:
+            run.ports.runs.finalize(
+                record.trigger.key, Finalization(Outcome.FAILED, (RunState.FINALIZED,))
+            )
+        except TransitionError:
+            if run.ports.runs.get(record.trigger.key) is None:
+                raise
         try:
             run.ports.leases.release_run(run.trigger.reference, record.trigger.key)
         except Exception as error:  # noqa: BLE001 - an expired lease may expire on its own
