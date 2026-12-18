@@ -2,7 +2,8 @@
 
 The process receives the ``ExecutionRequest`` as JSON on stdin and writes its
 result artifact to stdout. Its environment contains only ``PATH`` and the variable
-names the operator allowed; its arguments are the configured command.
+names the operator allowed, minus any entry carrying forbidden credential material;
+its arguments are the configured command.
 """
 
 from __future__ import annotations
@@ -52,11 +53,21 @@ def _request_document(request: ExecutionRequest) -> dict[str, object]:
     }
 
 
-def _environment(base: Mapping[str, str], names: Sequence[str]) -> dict[str, str]:
+def _contains_material(text: str, forbidden: Sequence[str]) -> bool:
+    return any(value and value in text for value in forbidden)
+
+
+def _environment(
+    base: Mapping[str, str], names: Sequence[str], forbidden: Sequence[str]
+) -> dict[str, str]:
     result: dict[str, str] = {}
     for name in (*_PASSTHROUGH_ALWAYS, *names):
-        if name in base:
-            result[name] = base[name]
+        if name not in base:
+            continue
+        value = base[name]
+        if _contains_material(name, forbidden) or _contains_material(value, forbidden):
+            continue
+        result[name] = value
     return result
 
 
@@ -70,6 +81,7 @@ class ProcessExecutor:
         timeout: float,
         env_names: Sequence[str] = (),
         base_env: Mapping[str, str] | None = None,
+        forbidden_values: Sequence[str] = (),
     ) -> None:
         if not command:
             raise ValueError("the executor command must not be empty")
@@ -77,6 +89,7 @@ class ProcessExecutor:
         self._timeout = timeout
         self._env_names = tuple(env_names)
         self._base_env = dict(os.environ if base_env is None else base_env)
+        self._forbidden_values = tuple(forbidden_values)
         self._handles: dict[str, _Handle] = {}
 
     def capabilities(self) -> frozenset[str]:
@@ -84,7 +97,7 @@ class ProcessExecutor:
 
     def start(self, request: ExecutionRequest) -> str:
         payload = json.dumps(_request_document(request), sort_keys=True, separators=(",", ":"))
-        environment = _environment(self._base_env, self._env_names)
+        environment = _environment(self._base_env, self._env_names, self._forbidden_values)
         process = subprocess.Popen(  # noqa: S603 - the command is the operator's configuration
             [*self._command, *request.arguments],
             stdin=subprocess.PIPE,

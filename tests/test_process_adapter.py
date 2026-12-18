@@ -80,6 +80,25 @@ def test_process_executor_uses_parent_environment_when_none_given(
     assert "PATH" in document["env"]
 
 
+def test_process_executor_excludes_forbidden_material_from_the_environment() -> None:
+    executor = ProcessExecutor(
+        [sys.executable, "-c", _reader_script()],
+        timeout=5.0,
+        env_names=["ALLOWED", "LEAK_EXACT", "LEAK_EMBEDDED", "SECRET_NAME_XYZ"],
+        base_env={
+            "PATH": "/bin",
+            "ALLOWED": "yes",
+            "LEAK_EXACT": "secret-material",
+            "LEAK_EMBEDDED": "prefix-secret-material-suffix",
+            "SECRET_NAME_XYZ": "plain",
+        },
+        forbidden_values=("", "secret-material", "SECRET_NAME"),
+    )
+    handle = executor.start(_request())
+    document = json.loads(executor.result(handle))
+    assert set(document["env"]) - {"LC_CTYPE"} == {"PATH", "ALLOWED"}
+
+
 def test_process_executor_nonzero_exit_is_failed() -> None:
     executor = ProcessExecutor(
         [sys.executable, "-c", "import sys; sys.exit(3)"],

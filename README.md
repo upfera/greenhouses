@@ -68,7 +68,9 @@ executor_env = ["LANG"]
 - `executor_command` — the local executor command as a list of strings.
 - `executor_timeout_seconds` — the executor timeout for one issue.
 - `executor_env` — names of parent environment variables passed to the executor;
-  the executor receives `PATH` and exactly these names, nothing else.
+  the executor receives `PATH` and exactly these names, nothing else. Any entry
+  whose name or value contains the App key, its path or the installation token is
+  omitted from the child environment.
 
 ### Command and outcomes
 

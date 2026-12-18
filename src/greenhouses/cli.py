@@ -166,6 +166,12 @@ def scan_triage(
             config.executor_command,
             timeout=config.executor_timeout_seconds,
             env_names=config.executor_env,
+            forbidden_values=(
+                private_key.reveal(),
+                config.private_key_path,
+                str(Path(config.private_key_path).resolve()),
+                token.reveal(),
+            ),
         )
         if executor is None
         else executor

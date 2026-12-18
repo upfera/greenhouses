@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS leases (
 """
 
 
+def _migrate(db: sqlite3.Connection) -> None:
+    columns = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
+    if "occurrence" not in columns:
+        db.execute("ALTER TABLE runs ADD COLUMN occurrence TEXT NOT NULL DEFAULT ''")
+
+
 def _decode(text: str | None) -> Finalization | None:
     if text is None:
         return None
@@ -54,8 +60,9 @@ class SQLiteStore:
 
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path).resolve()
-        with closing(sqlite3.connect(self._path)) as db:
+        with closing(sqlite3.connect(self._path)) as db, db:
             db.executescript(_SCHEMA)
+            _migrate(db)
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:

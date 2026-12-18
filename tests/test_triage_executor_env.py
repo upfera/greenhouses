@@ -71,9 +71,12 @@ def test_executor_never_sees_the_app_key_its_path_or_the_token(
         tmp_path,
         fake,
         executor_command=(sys.executable, str(script)),
-        executor_env=("CAPTURE_PATH",),
+        executor_env=("CAPTURE_PATH", "APP_PRIVATE_KEY", "APP_PRIVATE_KEY_PATH", "APP_TOKEN"),
     )
     key_path = write_key(tmp_path)
+    monkeypatch.setenv("APP_PRIVATE_KEY", private_key_text())
+    monkeypatch.setenv("APP_PRIVATE_KEY_PATH", str(key_path))
+    monkeypatch.setenv("APP_TOKEN", fake.token)
     lines = scan_triage(config, http_request=fake.request)
     assert [(line.reference, line.outcome, line.action) for line in lines] == [
         ("1", "published", "created")
@@ -86,6 +89,11 @@ def test_executor_never_sees_the_app_key_its_path_or_the_token(
     assert fake.token not in blob
     assert parent_secret not in blob
     assert "PARENT_SECRET" not in captured["env"]
+    assert not {
+        "APP_PRIVATE_KEY",
+        "APP_PRIVATE_KEY_PATH",
+        "APP_TOKEN",
+    } & set(captured["env"])
     assert set(captured["env"]) - {"LC_CTYPE"} <= {"PATH", "CAPTURE_PATH"}
     assert captured["env"]["CAPTURE_PATH"] == str(capture)
     request = json.loads(captured["stdin"])
