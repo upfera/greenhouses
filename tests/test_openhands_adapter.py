@@ -20,6 +20,7 @@ from greenhouses.adapters import http
 from greenhouses.adapters.openhands import (
     API_VERSION,
     DEFAULT_POLL_INTERVAL,
+    DEFAULT_WORKSPACE_DIR,
     NETWORK_CAPABILITY,
     OPENHANDS_API_VERSION,
     OpenHandsExecutor,
@@ -29,6 +30,7 @@ from greenhouses.adapters.openhands import (
     _event_list,
     _event_message,
     _map_status,
+    _payload,
     _result_text,
     _status_text,
     _text_of,
@@ -68,6 +70,7 @@ def _executor(
     timeout: float = 12.5,
     forbidden: Sequence[str] = (),
     sleep: Any = None,
+    workspace_dir: str = DEFAULT_WORKSPACE_DIR,
 ) -> OpenHandsExecutor:
     return OpenHandsExecutor(
         url,
@@ -76,6 +79,7 @@ def _executor(
         request=transport,
         forbidden_values=forbidden,
         sleep=(lambda _: None) if sleep is None else sleep,
+        workspace_dir=workspace_dir,
     )
 
 
@@ -143,6 +147,28 @@ def test_recorded_fixtures_replay_start_poll_result_and_stop() -> None:
     assert all(timeout == 12.5 for *_, timeout in transport.calls)
 
 
+def test_start_uses_the_configured_absolute_workspace() -> None:
+    workspace = "/srv/greenhouses/workspace"
+    fake = FakeOpenHands(workspace_dir=workspace)
+    executor = _executor(fake, workspace_dir=workspace)
+    assert executor.start(_request()) == CONVERSATION_ID
+    body = fake.sent("start")["body"]
+    assert isinstance(body, Mapping)
+    assert body["workspace"] == {"working_dir": workspace}
+
+
+@pytest.mark.parametrize("workspace", ["", ".", "./workspace", "relative/path", "../up"])
+def test_relative_workspace_directory_is_rejected(workspace: str) -> None:
+    with pytest.raises(ValueError, match="absolute path"):
+        _executor(FakeOpenHands(), workspace_dir=workspace)
+
+
+@pytest.mark.parametrize("workspace", ["", ".", "relative/path"])
+def test_payload_rejects_a_relative_workspace_directory(workspace: str) -> None:
+    with pytest.raises(ValueError, match="absolute path"):
+        _payload({"role": "user"}, PROFILE_ID, workspace)
+
+
 def test_start_sends_only_snapshot_and_instructions_with_api_key_in_header() -> None:
     fake = FakeOpenHands()
     executor = _executor(fake)
@@ -158,7 +184,8 @@ def test_start_sends_only_snapshot_and_instructions_with_api_key_in_header() -> 
     body = call["body"]
     assert isinstance(body, Mapping)
     assert set(body) == {"workspace", "agent_profile_id", "initial_message"}
-    assert body["workspace"] == {"working_dir": "."}
+    assert body["workspace"] == {"working_dir": DEFAULT_WORKSPACE_DIR}
+    assert DEFAULT_WORKSPACE_DIR.startswith("/")
     assert body["agent_profile_id"] == PROFILE_ID
     initial = body["initial_message"]
     assert isinstance(initial, Mapping)

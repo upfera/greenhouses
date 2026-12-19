@@ -19,6 +19,7 @@ import json
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Final, Protocol
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -33,7 +34,7 @@ OPENHANDS_API_PATH: Final = "/api"
 OPENHANDS_SESSION_HEADER: Final = "X-Session-API-Key"
 NETWORK_CAPABILITY: Final = "network"
 DEFAULT_POLL_INTERVAL: Final = 1.0
-WORKSPACE_DIR: Final = "."
+DEFAULT_WORKSPACE_DIR: Final = "/workspace"
 
 # ConversationExecutionStatus from the 1.73.1 OpenAPI document. The mapping is
 # explicit so a new or unknown server status fails closed instead of looking like
@@ -100,9 +101,19 @@ def _initial_message(request: ExecutionRequest) -> dict[str, object]:
     return {"role": "user", "content": [{"type": "text", "text": text}]}
 
 
-def _payload(message: Mapping[str, object], profile_id: str) -> dict[str, object]:
+def _workspace_dir(value: str) -> str:
+    if not isinstance(value, str) or not value or not Path(value).is_absolute():
+        raise ValueError("the OpenHands workspace directory must be an absolute path")
+    return value
+
+
+def _payload(
+    message: Mapping[str, object],
+    profile_id: str,
+    workspace_dir: str = DEFAULT_WORKSPACE_DIR,
+) -> dict[str, object]:
     return {
-        "workspace": {"working_dir": WORKSPACE_DIR},
+        "workspace": {"working_dir": _workspace_dir(workspace_dir)},
         "agent_profile_id": profile_id,
         "initial_message": dict(message),
     }
@@ -231,7 +242,7 @@ class OpenHandsExecutor:
 
     poll_interval: float = DEFAULT_POLL_INTERVAL
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the keyword arguments are independent executor options
         self,
         url: str,
         api_key: SecretValue,
@@ -240,6 +251,7 @@ class OpenHandsExecutor:
         request: HttpRequest | None = None,
         forbidden_values: Sequence[str] = (),
         sleep: Callable[[float], None] | None = None,
+        workspace_dir: str = DEFAULT_WORKSPACE_DIR,
     ) -> None:
         if not url:
             raise ValueError("the OpenHands URL must not be empty")
@@ -250,6 +262,7 @@ class OpenHandsExecutor:
         self._api_root = _api_root(url)
         self._api_key = api_key
         self._timeout = timeout
+        self._workspace_dir = _workspace_dir(workspace_dir)
         self._request = request
         self._forbidden_values = tuple(forbidden_values)
         self._sleep = time.sleep if sleep is None else sleep
@@ -317,7 +330,7 @@ class OpenHandsExecutor:
         message = _initial_message(request)
         serialized = json.dumps(message, sort_keys=True, separators=(",", ":"))
         _check_request(request, serialized, self._forbidden_values)
-        payload = _payload(message, self._active_profile_id())
+        payload = _payload(message, self._active_profile_id(), self._workspace_dir)
         response = self._send("POST", f"{self._api_root}/conversations", body=payload)
         return _conversation_id(self._json(response))
 

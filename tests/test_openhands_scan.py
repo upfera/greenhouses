@@ -16,7 +16,7 @@ from openhands_support import (
 from runtime_support import run
 from triage_support import issue_content, issue_revision, private_key_text
 
-from greenhouses.adapters.openhands import OpenHandsExecutor
+from greenhouses.adapters.openhands import DEFAULT_WORKSPACE_DIR, OpenHandsExecutor
 from greenhouses.cli import ScanLine, TriageConfig, scan_triage
 from greenhouses.core import (
     Outcome,
@@ -113,6 +113,19 @@ def test_openhands_scan_publishes_one_comment_and_sends_no_credentials(tmp_path:
         assert config.openhands_api_key_path is not None
         assert config.openhands_api_key_path not in rendered
         assert "Work item snapshot (JSON):" in rendered
+        assert payload["workspace"] == {"working_dir": DEFAULT_WORKSPACE_DIR}
+
+
+def test_configured_workspace_directory_reaches_the_conversation_payload(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    fake.add_issue(1, title="Issue 1")
+    workspace = "/srv/greenhouses/workspace"
+    openhands = FakeOpenHands(workspace_dir=workspace)
+    config = make_openhands_config(tmp_path, fake, workspace_dir=workspace)
+    assert [(line.reference, line.outcome) for line in _scan(config, fake, openhands)] == [
+        ("1", "published")
+    ]
+    assert openhands.sent("start")["body"]["workspace"] == {"working_dir": workspace}
 
 
 @pytest.mark.parametrize(

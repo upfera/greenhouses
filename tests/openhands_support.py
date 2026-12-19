@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from triage_support import make_config
 
+from greenhouses.adapters.openhands import DEFAULT_WORKSPACE_DIR
 from greenhouses.cli import TriageConfig
 from greenhouses.fakes import FakeGitHub, FakeHttpResponse, triage_artifact_text
 
@@ -96,6 +97,7 @@ class FakeOpenHands:
         result_events: Sequence[Mapping[str, object]] | None = None,
         stop_status: int = 200,
         timeout_on: str | None = None,
+        workspace_dir: str = DEFAULT_WORKSPACE_DIR,
     ) -> None:
         self._statuses = list(statuses)
         self._polls = 0
@@ -108,6 +110,7 @@ class FakeOpenHands:
                     break
         self._stop_status = stop_status
         self._timeout_on = timeout_on
+        self._workspace_dir = workspace_dir
         self.calls: list[dict[str, Any]] = []
         self.stops = 0
         self._snapshot: dict[str, str] = {}
@@ -184,7 +187,7 @@ class FakeOpenHands:
             document = json.loads((body or b"{}").decode("utf-8"))
             assert isinstance(document, Mapping)
             assert document["agent_profile_id"] == PROFILE_ID
-            assert document["workspace"] == {"working_dir": "."}
+            assert document["workspace"] == {"working_dir": self._workspace_dir}
             message = self._message_text(document)
             snapshot_text = message.split("Work item snapshot (JSON):\n", 1)[1]
             self._snapshot = json.loads(snapshot_text)
@@ -251,6 +254,7 @@ def make_openhands_config(
     *,
     timeout: float = 5.0,
     api_key: str = OPENHANDS_KEY,
+    workspace_dir: str | None = None,
 ) -> TriageConfig:
     key_path = tmp_path / "openhands.key"
     key_path.write_text(api_key + "\n", encoding="utf-8")
@@ -260,4 +264,5 @@ def make_openhands_config(
         executor="openhands",
         openhands_url=OPENHANDS_URL,
         openhands_api_key_path=str(key_path),
+        openhands_workspace_dir=workspace_dir,
     )

@@ -209,7 +209,7 @@
       "updated_at": "2026-12-19T14:39:58.989792Z",
       "workspace": {
         "kind": "LocalWorkspace",
-        "working_dir": "."
+        "working_dir": "/workspace"
       }
     },
     "headers": {

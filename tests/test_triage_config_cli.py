@@ -53,6 +53,13 @@ def test_load_config_accepts_the_openhands_executor(tmp_path: Path) -> None:
     assert config.executor_command == ()
     assert config.executor_env == ()
     assert config.openhands_request_timeout_seconds == 15.0
+    assert config.openhands_workspace_dir is None
+
+
+def test_load_config_accepts_an_openhands_workspace_dir(tmp_path: Path) -> None:
+    values = {**OPENHANDS_CONFIG, "openhands_workspace_dir": "/srv/greenhouses/workspace"}
+    config = load_config(_write(tmp_path, toml_text(values)))
+    assert config.openhands_workspace_dir == "/srv/greenhouses/workspace"
 
 
 def test_load_config_accepts_an_explicit_process_executor(tmp_path: Path) -> None:
@@ -113,6 +120,24 @@ def test_openhands_url_accepts_base_forms(tmp_path: Path, value: str) -> None:
     assert load_config(_write(tmp_path, toml_text(values))).openhands_url == value
 
 
+@pytest.mark.parametrize(
+    ("value", "needle"),
+    [
+        ("", "absolute path"),
+        (".", "absolute path"),
+        ("./workspace", "absolute path"),
+        ("relative/workspace", "absolute path"),
+        (5, "openhands_workspace_dir"),
+    ],
+)
+def test_invalid_openhands_workspace_dir_is_rejected(
+    tmp_path: Path, value: object, needle: str
+) -> None:
+    values = {**OPENHANDS_CONFIG, "openhands_workspace_dir": value}
+    with pytest.raises(ValueError, match=needle):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
 @pytest.mark.parametrize("value", ["", 5])
 def test_invalid_openhands_api_key_path_is_rejected(tmp_path: Path, value: object) -> None:
     values = {**OPENHANDS_CONFIG, "openhands_api_key_path": value}
@@ -126,6 +151,7 @@ def test_invalid_openhands_api_key_path_is_rejected(tmp_path: Path, value: objec
         ("openhands_url", "https://openhands.example"),
         ("openhands_api_key_path", "/etc/greenhouses/openhands.key"),
         ("openhands_request_timeout_seconds", 30),
+        ("openhands_workspace_dir", "/srv/greenhouses/workspace"),
     ],
 )
 def test_process_executor_rejects_openhands_keys(tmp_path: Path, key: str, value: object) -> None:

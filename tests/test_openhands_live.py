@@ -2,7 +2,11 @@
 
 The test is marked ``live`` and skipped unless ``OPENHANDS_URL`` and
 ``OPENHANDS_API_KEY`` are set. Model credentials live inside OpenHands and are
-never passed by Greenhouses.
+never passed by Greenhouses. The server must have an active agent profile whose
+model provider and credentials work (for example the operator's
+``greenhouse-triage`` profile); the test uses the active profile and sends the
+default absolute workspace directory, and a misconfigured active profile ends
+the conversation in ``error`` rather than producing an artifact.
 """
 
 from __future__ import annotations

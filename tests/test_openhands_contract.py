@@ -17,6 +17,7 @@ from openhands_support import (
 
 from greenhouses.adapters.openhands import (
     _STATUSES,
+    DEFAULT_WORKSPACE_DIR,
     OPENHANDS_API_VERSION,
     OPENHANDS_SESSION_HEADER,
     _initial_message,
@@ -82,6 +83,8 @@ def test_start_payload_conforms_to_start_conversation_request() -> None:
     workspace = payload["workspace"]
     assert isinstance(workspace, Mapping)
     assert set(workspace_schema["required"]) <= set(workspace)
+    assert workspace["working_dir"] == DEFAULT_WORKSPACE_DIR
+    assert DEFAULT_WORKSPACE_DIR.startswith("/")
     assert isinstance(payload["agent_profile_id"], str)
 
     send = _schema(document, "SendMessageRequest")
@@ -117,7 +120,10 @@ def test_recorded_fixtures_follow_the_pinned_protocol() -> None:
         assert request["headers"].get("x-session-api-key") == "***"
         assert "authorization" not in request["headers"]
         assert OPENHANDS_KEY not in json.dumps(entry)
-    assert fixture("start.json")["response"]["status"] == 201
+    start = fixture("start.json")
+    assert start["response"]["status"] == 201
+    assert start["request"]["body"]["workspace"] == {"working_dir": DEFAULT_WORKSPACE_DIR}
+    assert start["response"]["body"]["workspace"]["working_dir"] == DEFAULT_WORKSPACE_DIR
     assert fixture("poll_running.json")["response"]["body"]["execution_status"] == "running"
     assert fixture("poll_succeeded.json")["response"]["body"]["execution_status"] == "finished"
     assert fixture("poll_failed.json")["response"]["body"]["execution_status"] == "error"

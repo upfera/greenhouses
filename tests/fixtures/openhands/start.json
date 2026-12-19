@@ -12,7 +12,7 @@
         "role": "user"
       },
       "workspace": {
-        "working_dir": "."
+        "working_dir": "/workspace"
       }
     },
     "headers": {
@@ -220,7 +220,7 @@
       "updated_at": "2026-12-19T14:39:48.497322Z",
       "workspace": {
         "kind": "LocalWorkspace",
-        "working_dir": "."
+        "working_dir": "/workspace"
       }
     },
     "headers": {

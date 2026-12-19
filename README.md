@@ -51,7 +51,8 @@ named, invalid values are rejected, and `executor_timeout_seconds` must be finit
 and positive. `executor` selects `"process"` (the default when the key is omitted)
 or `"openhands"`. The process executor requires `executor_command` and
 `executor_env`; the OpenHands executor requires `openhands_url` and
-`openhands_api_key_path`. Executor-specific keys are rejected when they name the
+`openhands_api_key_path`, and accepts an optional absolute `openhands_workspace_dir`
+(default `/workspace`). Executor-specific keys are rejected when they name the
 other executor rather than being silently ignored.
 
 ```toml
@@ -95,6 +96,10 @@ executor_env = ["LANG"]
 - `openhands_request_timeout_seconds` — optional for the OpenHands executor: the
   per-request HTTP timeout. When omitted it is `min(executor_timeout_seconds, 30)`,
   so one hanging request does not have to consume the whole execution budget.
+- `openhands_workspace_dir` — optional for the OpenHands executor: the absolute
+  directory on the OpenHands host that the conversation's `LocalWorkspace` uses as
+  its working directory. It defaults to `/workspace` and must be an absolute path;
+  a relative path such as `.` is rejected.
 
 An OpenHands configuration looks like:
 
@@ -106,6 +111,7 @@ state_path = "/var/lib/greenhouses/triage.sqlite3"
 executor = "openhands"
 openhands_url = "https://openhands.example"
 openhands_api_key_path = "/etc/greenhouses/openhands.key"
+openhands_workspace_dir = "/workspace"
 executor_timeout_seconds = 600
 openhands_request_timeout_seconds = 30
 ```
@@ -116,8 +122,9 @@ openhands_request_timeout_seconds = 30
 agent-server HTTP API, targeting agent-server `1.73.1` (`OPENHANDS_API_VERSION`).
 It creates one conversation per run. `start` resolves the server's active agent
 profile with `GET /api/agent-profiles`, posts `StartConversationRequest` to
-`/api/conversations` with a workspace, that `agent_profile_id` and an
-`initial_message`, and returns the conversation id. `poll` reads the
+`/api/conversations` with the absolute `openhands_workspace_dir` workspace
+(`/workspace` by default), that `agent_profile_id` and an `initial_message`, and
+returns the conversation id. `poll` reads the
 conversation's `execution_status` and maps every documented enum value explicitly:
 `idle`/`running`/`waiting_for_confirmation` to `running`, `finished` to
 `succeeded`, `error`/`stuck` to `failed`, and `paused`/`deleting` to `stopped`; an
@@ -154,7 +161,14 @@ Limitations of the OpenHands executor:
 - It targets agent-server `1.73.1` (pinned in
   `tests/fixtures/openhands/openapi.json`) and relies on the operator running and
   configuring OpenHands with an active agent profile, including its model
-  credentials.
+  credentials. The active profile must be usable as-is: it is selected
+  server-side, Greenhouses does not switch profiles, and a profile whose model
+  provider or credentials are misconfigured ends the conversation in `error`.
+  The live check therefore needs the operator's working active profile (for
+  example a `greenhouse-triage` profile) to be active on the server.
+- The workspace directory is a path on the OpenHands host, not the Greenhouses
+  host. It must be absolute; `/workspace` is the default and the operator can set
+  `openhands_workspace_dir` to another absolute path that the server can use.
 - The polling interval is a fixed one-second constant while a conversation is
   running; there is no per-run polling configuration.
 - `stop` is one best-effort `/interrupt` request with no retry; a failed stop is
@@ -170,9 +184,13 @@ OPENHANDS_URL=https://openhands.example OPENHANDS_API_KEY=... \
   uv run --locked --group test --no-build pytest -m live -s tests/test_openhands_live.py
 ```
 
-It creates one conversation using the triage role's instructions, waits for the
-terminal status, prints the agent's final message, and validates it as a version
-`"1"` triage artifact. The ordinary suite replays real request and response
+It creates one conversation using the triage role's instructions and the default
+absolute workspace, waits for the terminal status, prints the agent's final
+message, and validates it as a version `"1"` triage artifact. The server must have
+a working active agent profile with configured model credentials; if the active
+profile's model provider is misconfigured the conversation ends `error` and the
+check fails, so select or configure a working profile (for example
+`greenhouse-triage`) on the OpenHands server before running it. The ordinary suite replays real request and response
 fixtures recorded from agent-server `1.73.1` under `tests/fixtures/openhands/`,
 scrubbed of every key and token, and a contract test checks them and the adapter's
 payloads and routes against the server's pinned OpenAPI document at

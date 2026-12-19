@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 from greenhouses.adapters import http
 from greenhouses.adapters.github import GitHubProvider, HttpRequest
-from greenhouses.adapters.openhands import OpenHandsExecutor
+from greenhouses.adapters.openhands import DEFAULT_WORKSPACE_DIR, OpenHandsExecutor
 from greenhouses.adapters.process import ProcessExecutor
 from greenhouses.adapters.sqlite import SQLiteStore
 from greenhouses.core import (
@@ -55,6 +55,7 @@ _CONFIG_KEYS: Final = frozenset(
         "openhands_url",
         "openhands_api_key_path",
         "openhands_request_timeout_seconds",
+        "openhands_workspace_dir",
     }
 )
 _EXECUTORS: Final = frozenset({"process", "openhands"})
@@ -73,6 +74,7 @@ _OPENHANDS_ONLY_KEYS: Final = frozenset(
         "openhands_url",
         "openhands_api_key_path",
         "openhands_request_timeout_seconds",
+        "openhands_workspace_dir",
     }
 )
 _OPENHANDS_REQUIRED_KEYS: Final = frozenset({"openhands_url", "openhands_api_key_path"})
@@ -93,6 +95,7 @@ class TriageConfig:
     openhands_url: str | None = None
     openhands_api_key_path: str | None = None
     openhands_request_timeout_seconds: float | None = None
+    openhands_workspace_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -163,6 +166,13 @@ def _http_url(data: dict[str, object], key: str) -> str:
     return value
 
 
+def _absolute_path(data: dict[str, object], key: str) -> str:
+    value = _require_string(data, key)
+    if not value or not Path(value).is_absolute():
+        raise ValueError(f"configuration key {key!r} must be an absolute path")
+    return value
+
+
 def _executor_name(data: dict[str, object]) -> str:
     value = data.get("executor", "process")
     if not isinstance(value, str):
@@ -212,6 +222,11 @@ def load_config(path: str | Path) -> TriageConfig:
         if "openhands_request_timeout_seconds" in data
         else None
     )
+    openhands_workspace_dir = (
+        _absolute_path(data, "openhands_workspace_dir")
+        if "openhands_workspace_dir" in data
+        else None
+    )
     return TriageConfig(
         repository=_require_string(data, "repository"),
         app_id=str(app_id),
@@ -224,6 +239,7 @@ def load_config(path: str | Path) -> TriageConfig:
         openhands_url=openhands_url,
         openhands_api_key_path=openhands_key_path,
         openhands_request_timeout_seconds=openhands_request_timeout,
+        openhands_workspace_dir=openhands_workspace_dir,
     )
 
 
@@ -287,6 +303,11 @@ def scan_triage(
                 str(Path(config.openhands_api_key_path).resolve()),
             ),
             sleep=None if clock is None else _noop_sleep,
+            workspace_dir=(
+                config.openhands_workspace_dir
+                if config.openhands_workspace_dir is not None
+                else DEFAULT_WORKSPACE_DIR
+            ),
         )
     elif config.executor == "process":
         resolved_executor = ProcessExecutor(
