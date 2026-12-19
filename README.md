@@ -83,8 +83,8 @@ executor_env = ["LANG"]
   names, nothing else. Any entry whose name or value contains the App key, its path
   or the installation token is omitted from the child environment.
 - `openhands_url` — required for the OpenHands executor: the base URL of the
-  OpenHands server, which must be an `http` or `https` URL. The adapter adds the
-  versioned API path.
+  OpenHands server, which must be an `http` or `https` URL without a query or
+  fragment. The adapter adds the versioned API path.
 - `openhands_api_key_path` — required for the OpenHands executor: path to the
   OpenHands API key file. The key is a supervisor credential: it is read by the
   operator's configured scan and sent only in the HTTP `Authorization` header,

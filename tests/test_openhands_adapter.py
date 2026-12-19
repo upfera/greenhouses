@@ -152,12 +152,35 @@ def test_start_sends_only_snapshot_and_instructions_with_api_key_in_header() -> 
     [
         "https://openhands.test",
         "https://openhands.test/",
+        "https://openhands.test/prefix",
+        "https://openhands.test/prefix/",
         "https://openhands.test/api",
         "https://openhands.test/api/v1",
     ],
 )
 def test_api_root_normalizes_the_versioned_path_once(url: str) -> None:
-    assert _api_root(url) == "https://openhands.test/api/v1"
+    expected = (
+        "https://openhands.test/prefix/api/v1"
+        if "/prefix" in url
+        else "https://openhands.test/api/v1"
+    )
+    assert _api_root(url) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://openhands.test?tenant=acme",
+        "https://openhands.test?",
+        "https://openhands.test#section",
+        "https://openhands.test/api/v1?x=1#y",
+    ],
+)
+def test_api_root_rejects_a_url_with_a_query_or_fragment(url: str) -> None:
+    with pytest.raises(ValueError, match="query or fragment"):
+        _api_root(url)
+    with pytest.raises(ValueError, match="query or fragment"):
+        _executor(FakeOpenHands(), url=url)
 
 
 @pytest.mark.parametrize(

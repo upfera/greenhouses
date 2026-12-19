@@ -143,6 +143,8 @@ def _http_url(data: dict[str, object], key: str) -> str:
     parts = urlsplit(value)
     if parts.scheme not in {"http", "https"} or not parts.netloc:
         raise ValueError(f"configuration key {key!r} must be an http or https URL")
+    if "?" in value or "#" in value:
+        raise ValueError(f"configuration key {key!r} must not have a query or fragment")
     return value
 
 

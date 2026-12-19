@@ -83,6 +83,10 @@ def test_missing_openhands_key_fails_with_the_key_named(tmp_path: Path, missing:
         ("not-a-url", "http or https URL"),
         ("ftp://openhands.example", "http or https URL"),
         ("https://", "http or https URL"),
+        ("https://openhands.example?tenant=acme", "query or fragment"),
+        ("https://openhands.example?", "query or fragment"),
+        ("https://openhands.example#section", "query or fragment"),
+        ("https://openhands.example/api/v1?x=1#y", "query or fragment"),
         (5, "openhands_url"),
     ],
 )
@@ -90,6 +94,21 @@ def test_invalid_openhands_url_is_rejected(tmp_path: Path, value: object, needle
     values = {**OPENHANDS_CONFIG, "openhands_url": value}
     with pytest.raises(ValueError, match=needle):
         load_config(_write(tmp_path, toml_text(values)))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://openhands.example",
+        "https://openhands.example/",
+        "https://openhands.example/prefix",
+        "https://openhands.example/api",
+        "https://openhands.example/api/v1",
+    ],
+)
+def test_openhands_url_accepts_base_forms(tmp_path: Path, value: str) -> None:
+    values = {**OPENHANDS_CONFIG, "openhands_url": value}
+    assert load_config(_write(tmp_path, toml_text(values))).openhands_url == value
 
 
 @pytest.mark.parametrize("value", ["", 5])

@@ -17,7 +17,7 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from typing import Final, Protocol
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from greenhouses.adapters import http
 from greenhouses.core import ExecutionError, ExecutionRequest, ExecutorStatus, SecretValue
@@ -76,13 +76,18 @@ class HttpRequest(Protocol):
 
 def _api_root(url: str) -> str:
     """Return the base URL with the versioned API path applied once."""
-    text = url.rstrip("/")
+    if "?" in url or "#" in url:
+        raise ValueError("the OpenHands URL must not have a query or fragment")
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/")
     suffix = f"/api/{OPENHANDS_API_VERSION}"
-    if text.endswith(suffix):
-        return text
-    if text.endswith("/api"):
-        return f"{text}/{OPENHANDS_API_VERSION}"
-    return f"{text}{suffix}"
+    if path.endswith(suffix):
+        root = path
+    elif path.endswith("/api"):
+        root = f"{path}/{OPENHANDS_API_VERSION}"
+    else:
+        root = f"{path}{suffix}"
+    return urlunsplit((parts.scheme, parts.netloc, root, "", ""))
 
 
 def _initial_message(request: ExecutionRequest) -> str:
