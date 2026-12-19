@@ -54,6 +54,7 @@ _CONFIG_KEYS: Final = frozenset(
         "executor_env",
         "openhands_url",
         "openhands_api_key_path",
+        "openhands_request_timeout_seconds",
     }
 )
 _EXECUTORS: Final = frozenset({"process", "openhands"})
@@ -66,6 +67,15 @@ _BASE_KEYS: Final = frozenset(
         "executor_timeout_seconds",
     }
 )
+_PROCESS_ONLY_KEYS: Final = frozenset({"executor_command", "executor_env"})
+_OPENHANDS_ONLY_KEYS: Final = frozenset(
+    {
+        "openhands_url",
+        "openhands_api_key_path",
+        "openhands_request_timeout_seconds",
+    }
+)
+_OPENHANDS_REQUIRED_KEYS: Final = frozenset({"openhands_url", "openhands_api_key_path"})
 
 
 @dataclass(frozen=True)
@@ -82,6 +92,7 @@ class TriageConfig:
     executor: str = "process"
     openhands_url: str | None = None
     openhands_api_key_path: str | None = None
+    openhands_request_timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -100,6 +111,10 @@ class ScanLine:
 class _SystemClock:
     def now(self) -> float:
         return time.time()
+
+
+def _noop_sleep(_: float) -> None:
+    return None
 
 
 def _require_string(data: dict[str, object], key: str) -> str:
@@ -157,6 +172,15 @@ def _executor_name(data: dict[str, object]) -> str:
     return value
 
 
+def _check_executor_keys(data: dict[str, object], executor: str) -> None:
+    disallowed = _OPENHANDS_ONLY_KEYS if executor == "process" else _PROCESS_ONLY_KEYS
+    mismatched = sorted(disallowed & set(data))
+    if mismatched:
+        raise ValueError(
+            f"configuration key {mismatched[0]!r} is not valid with executor {executor!r}"
+        )
+
+
 def load_config(path: str | Path) -> TriageConfig:
     """Read and validate one TOML scan configuration, naming any offending key."""
     with Path(path).open("rb") as handle:  # NOSONAR - the operator supplies this path
@@ -165,11 +189,10 @@ def load_config(path: str | Path) -> TriageConfig:
     if unknown:
         raise ValueError(f"unknown configuration key {unknown[0]!r}")
     executor = _executor_name(data)
+    _check_executor_keys(data, executor)
     required = _BASE_KEYS | (
-        {"executor_command", "executor_env"} if executor == "process" else set()
+        _PROCESS_ONLY_KEYS if executor == "process" else _OPENHANDS_REQUIRED_KEYS
     )
-    if executor == "openhands":
-        required = required | {"openhands_url", "openhands_api_key_path"}
     missing = sorted(required - set(data))
     if missing:
         raise ValueError(f"missing configuration key {missing[0]!r}")
@@ -184,6 +207,11 @@ def load_config(path: str | Path) -> TriageConfig:
     openhands_key_path = _optional_string(data, "openhands_api_key_path")
     if executor == "openhands" and not openhands_key_path:
         raise ValueError("configuration key 'openhands_api_key_path' must not be empty")
+    openhands_request_timeout = (
+        _positive_number(data, "openhands_request_timeout_seconds")
+        if "openhands_request_timeout_seconds" in data
+        else None
+    )
     return TriageConfig(
         repository=_require_string(data, "repository"),
         app_id=str(app_id),
@@ -195,6 +223,7 @@ def load_config(path: str | Path) -> TriageConfig:
         executor=executor,
         openhands_url=openhands_url,
         openhands_api_key_path=openhands_key_path,
+        openhands_request_timeout_seconds=openhands_request_timeout,
     )
 
 
@@ -241,10 +270,15 @@ def scan_triage(
             Path(config.openhands_api_key_path).read_text(encoding="utf-8").strip()
         )
         redactor.arm([openhands_key])
+        request_timeout = (
+            config.openhands_request_timeout_seconds
+            if config.openhands_request_timeout_seconds is not None
+            else min(config.executor_timeout_seconds, http.DEFAULT_TIMEOUT)
+        )
         resolved_executor = OpenHandsExecutor(
             config.openhands_url,
             openhands_key,
-            timeout=config.executor_timeout_seconds,
+            timeout=request_timeout,
             request=request,
             forbidden_values=(
                 *forbidden,
@@ -252,6 +286,7 @@ def scan_triage(
                 config.openhands_api_key_path,
                 str(Path(config.openhands_api_key_path).resolve()),
             ),
+            sleep=None if clock is None else _noop_sleep,
         )
     elif config.executor == "process":
         resolved_executor = ProcessExecutor(

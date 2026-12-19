@@ -72,6 +72,7 @@ def _openhands_executor(openhands: FakeOpenHands) -> OpenHandsExecutor:
         SecretValue(OPENHANDS_KEY),
         timeout=5.0,
         request=openhands,
+        sleep=lambda _: None,
     )
 
 
@@ -79,7 +80,7 @@ def test_openhands_scan_publishes_one_comment_and_sends_no_credentials(tmp_path:
     fake = FakeGitHub()
     fake.add_issue(1, title="Issue 1", body="Body 1")
     fake.add_issue(2, title="Issue 2")
-    openhands = FakeOpenHands(statuses=["running", "succeeded"])
+    openhands = FakeOpenHands(statuses=["running", "finished"])
     config = make_openhands_config(tmp_path, fake)
     lines = _scan(config, fake, openhands)
     assert [(line.reference, line.outcome, line.action) for line in lines] == [
@@ -92,10 +93,16 @@ def test_openhands_scan_publishes_one_comment_and_sends_no_credentials(tmp_path:
         ]
         assert len(comments) == 1
     assert openhands.stops == 0
-    start_calls = [call for call in openhands.calls if call["path"] == "/api/v1/conversations"]
+    profile_calls = [call for call in openhands.calls if call["path"] == "/api/agent-profiles"]
+    assert len(profile_calls) >= 1
+    for call in profile_calls:
+        assert call["headers"]["x-session-api-key"] == OPENHANDS_KEY
+        assert "authorization" not in call["headers"]
+    start_calls = [call for call in openhands.calls if call["path"] == "/api/conversations"]
     assert len(start_calls) >= 1
     for call in start_calls:
-        assert call["headers"]["authorization"] == f"Bearer {OPENHANDS_KEY}"
+        assert call["headers"]["x-session-api-key"] == OPENHANDS_KEY
+        assert "authorization" not in call["headers"]
         payload = call["body"]
         assert isinstance(payload, dict)
         rendered = str(payload)
@@ -230,7 +237,7 @@ def test_capability_network_is_accepted_by_the_runtime() -> None:
     assert len(openhands.calls) >= 3
 
 
-@pytest.mark.parametrize("operation", ["start", "poll", "result"])
+@pytest.mark.parametrize("operation", ["profile", "start", "poll", "result"])
 def test_client_timeout_on_an_adapter_call_ends_the_run_failed(
     tmp_path: Path, operation: str
 ) -> None:
@@ -244,6 +251,24 @@ def test_client_timeout_on_an_adapter_call_ends_the_run_failed(
     ]
     assert fake.issue_comments(1) == []
     assert openhands.calls[0]["timeout"] == 1.5
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [(None, 30.0), (7.5, 7.5)],
+)
+def test_openhands_request_timeout_is_separate_from_the_execution_budget(
+    tmp_path: Path, configured: float | None, expected: float
+) -> None:
+    fake = FakeGitHub()
+    fake.add_issue(1, title="Issue 1")
+    openhands = FakeOpenHands(statuses=["finished"])
+    config = make_openhands_config(tmp_path, fake, timeout=600.0)
+    if configured is not None:
+        config = replace(config, openhands_request_timeout_seconds=configured)
+    lines = _scan(config, fake, openhands)
+    assert [(line.reference, line.outcome) for line in lines] == [("1", "published")]
+    assert {call["timeout"] for call in openhands.calls} == {expected}
 
 
 def test_client_timeout_on_stop_fails_without_publication(tmp_path: Path) -> None:

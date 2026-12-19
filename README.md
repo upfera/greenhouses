@@ -51,7 +51,8 @@ named, invalid values are rejected, and `executor_timeout_seconds` must be finit
 and positive. `executor` selects `"process"` (the default when the key is omitted)
 or `"openhands"`. The process executor requires `executor_command` and
 `executor_env`; the OpenHands executor requires `openhands_url` and
-`openhands_api_key_path`.
+`openhands_api_key_path`. Executor-specific keys are rejected when they name the
+other executor rather than being silently ignored.
 
 ```toml
 repository = "owner/name"
@@ -76,19 +77,24 @@ executor_env = ["LANG"]
   followed by any request arguments; if any argument or any part of the request sent
   on stdin contains the App key, its path or the installation token, the executor is
   not started and that issue ends `failed`.
-- `executor_timeout_seconds` — the executor timeout for one issue, and the per-request
-  timeout for the OpenHands adapter.
+- `executor_timeout_seconds` — the execution budget for one issue. The OpenHands
+  adapter's per-request HTTP timeout is separate and defaults to
+  `min(executor_timeout_seconds, 30)`.
 - `executor_env` — required for the process executor: names of parent environment
   variables passed to the executor; the executor receives `PATH` and exactly these
   names, nothing else. Any entry whose name or value contains the App key, its path
   or the installation token is omitted from the child environment.
 - `openhands_url` — required for the OpenHands executor: the base URL of the
-  OpenHands server, which must be an `http` or `https` URL without a query or
-  fragment. The adapter adds the versioned API path.
+  OpenHands agent-server, which must be an `http` or `https` URL without a query or
+  fragment. The adapter normalizes the base to its `/api` path; a configured
+  `/api` or legacy `/api/v1` suffix is not appended twice.
 - `openhands_api_key_path` — required for the OpenHands executor: path to the
-  OpenHands API key file. The key is a supervisor credential: it is read by the
-  operator's configured scan and sent only in the HTTP `Authorization` header,
-  never in the conversation payload.
+  OpenHands session API key file. The key is a supervisor credential: it is read by
+  the operator's configured scan and sent only in the HTTP
+  `X-Session-API-Key` header, never in the conversation payload.
+- `openhands_request_timeout_seconds` — optional for the OpenHands executor: the
+  per-request HTTP timeout. When omitted it is `min(executor_timeout_seconds, 30)`,
+  so one hanging request does not have to consume the whole execution budget.
 
 An OpenHands configuration looks like:
 
@@ -101,26 +107,37 @@ executor = "openhands"
 openhands_url = "https://openhands.example"
 openhands_api_key_path = "/etc/greenhouses/openhands.key"
 executor_timeout_seconds = 600
+openhands_request_timeout_seconds = 30
 ```
 
 ### OpenHands executor
 
 `greenhouses.adapters.openhands` implements the executor port over the OpenHands
-HTTP API, targeting API version `v1` (`OPENHANDS_API_VERSION`). It creates one
-conversation per run: `start` posts the conversation and returns its id, `poll`
-maps the conversation status onto `running`, `succeeded`, `failed` or `stopped`,
-`result` returns the agent's final message unchanged, and `stop` stops the
-conversation. Every call goes through `greenhouses.adapters.http` with the bounded
-`executor_timeout_seconds` timeout; a client timeout or non-success status ends the
-run `failed` with nothing published.
+agent-server HTTP API, targeting agent-server `1.73.1` (`OPENHANDS_API_VERSION`).
+It creates one conversation per run. `start` resolves the server's active agent
+profile with `GET /api/agent-profiles`, posts `StartConversationRequest` to
+`/api/conversations` with a workspace, that `agent_profile_id` and an
+`initial_message`, and returns the conversation id. `poll` reads the
+conversation's `execution_status` and maps every documented enum value explicitly:
+`idle`/`running`/`waiting_for_confirmation` to `running`, `finished` to
+`succeeded`, `error`/`stuck` to `failed`, and `paused`/`deleting` to `stopped`; an
+unknown status fails closed. `result` reads
+`GET /api/conversations/{id}/agent_final_response` and returns the `response` text
+unchanged. `stop` posts `POST /api/conversations/{id}/interrupt`. Every call goes
+through `greenhouses.adapters.http` with the bounded
+`openhands_request_timeout_seconds` timeout; a client timeout or non-success state
+ends the run `failed` with nothing published. While a conversation is running,
+`poll` waits a bounded interval of one second; the wait uses an injected sleeper so
+the core runtime stays clock-driven and tests do not wait.
 
 The conversation message carries the work-item snapshot and the triage role's
 packaged instructions only. It contains no App key, installation token or OpenHands
-API key, and model credentials are configured inside OpenHands by the operator and
-never pass through Greenhouses. The role's instructions require the agent's final
-message to be exactly the version `"1"` artifact JSON; the core's strict parser and
-its 1 MiB limit apply, so a malformed, oversized, wrong-item or wrong-revision
-message ends the run `failed` without publication.
+API key. Model credentials are configured inside OpenHands by the operator in the
+server's active agent profile and never pass through Greenhouses. The role's
+instructions require the agent's final message to be exactly the version `"1"`
+artifact JSON; the core's strict parser and its 1 MiB limit apply, so a malformed,
+oversized, wrong-item or wrong-revision message ends the run `failed` without
+publication.
 
 The adapter declares the single capability `network`. A run requiring any other
 capability ends `denied` before a conversation is created. When the execution
@@ -134,10 +151,16 @@ Limitations of the OpenHands executor:
   orchestration.
 - It does not stream output or perform cost or token accounting.
 - It declares only `network`; there is no filesystem or process capability.
-- It targets the documented API version `v1` and relies on the operator running and
-  configuring OpenHands, including its model credentials.
-- `stop` is one best-effort request with no retry; a failed stop is reported as a
-  failed run rather than retried.
+- It targets agent-server `1.73.1` (pinned in
+  `tests/fixtures/openhands/openapi.json`) and relies on the operator running and
+  configuring OpenHands with an active agent profile, including its model
+  credentials.
+- The polling interval is a fixed one-second constant while a conversation is
+  running; there is no per-run polling configuration.
+- `stop` is one best-effort `/interrupt` request with no retry; a failed stop is
+  reported as a failed run rather than retried.
+- `start` requires a server-side active agent profile; it does not send model
+  configuration from Greenhouses.
 
 Live verification is opt-in and skipped unless both `OPENHANDS_URL` and
 `OPENHANDS_API_KEY` are set in the test environment:
@@ -149,9 +172,11 @@ OPENHANDS_URL=https://openhands.example OPENHANDS_API_KEY=... \
 
 It creates one conversation using the triage role's instructions, waits for the
 terminal status, prints the agent's final message, and validates it as a version
-`"1"` triage artifact. Without those variables the live test is skipped and the
-ordinary suite replays the recorded OpenHands request and response fixtures under
-`tests/fixtures/openhands/`, scrubbed of every key and token.
+`"1"` triage artifact. The ordinary suite replays real request and response
+fixtures recorded from agent-server `1.73.1` under `tests/fixtures/openhands/`,
+scrubbed of every key and token, and a contract test checks them and the adapter's
+payloads and routes against the server's pinned OpenAPI document at
+`tests/fixtures/openhands/openapi.json`.
 
 ### Command and outcomes
 

@@ -3,47 +3,50 @@
 It implements the executor port with four operations: ``start`` creates a
 conversation and returns its id, ``poll`` maps the conversation status onto the
 executor contract, ``result`` returns the agent's final message unchanged, and
-``stop`` stops the conversation. Every call goes through
+``stop`` interrupts the conversation. Every call goes through
 ``greenhouses.adapters.http`` with a bounded timeout.
 
 The adapter declares the ``network`` capability. Its API key is a supervisor
-credential used only in the HTTP Authorization header; the conversation message
+credential sent only in the ``X-Session-API-Key`` header; the conversation message
 carries the work-item snapshot and the role's instructions and nothing else.
+Model credentials are configured inside OpenHands: ``start`` launches the
+server's active agent profile rather than sending model settings from Greenhouses.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from typing import Final, Protocol
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from greenhouses.adapters import http
 from greenhouses.core import ExecutionError, ExecutionRequest, ExecutorStatus, SecretValue
 
-OPENHANDS_API_VERSION: Final = "v1"
+# The OpenHands agent-server version this adapter targets; its pinned OpenAPI
+# document lives in tests/fixtures/openhands_openapi.json.
+OPENHANDS_API_VERSION: Final = "1.73.1"
 API_VERSION: Final = OPENHANDS_API_VERSION
+OPENHANDS_API_PATH: Final = "/api"
+OPENHANDS_SESSION_HEADER: Final = "X-Session-API-Key"
 NETWORK_CAPABILITY: Final = "network"
+DEFAULT_POLL_INTERVAL: Final = 1.0
+WORKSPACE_DIR: Final = "."
 
+# ConversationExecutionStatus from the 1.73.1 OpenAPI document. The mapping is
+# explicit so a new or unknown server status fails closed instead of looking like
+# a terminal outcome.
 _STATUSES: Final[dict[str, ExecutorStatus]] = {
+    "idle": ExecutorStatus.RUNNING,
     "running": ExecutorStatus.RUNNING,
-    "pending": ExecutorStatus.RUNNING,
-    "starting": ExecutorStatus.RUNNING,
-    "in progress": ExecutorStatus.RUNNING,
-    "in_progress": ExecutorStatus.RUNNING,
-    "succeeded": ExecutorStatus.SUCCEEDED,
-    "success": ExecutorStatus.SUCCEEDED,
-    "completed": ExecutorStatus.SUCCEEDED,
-    "complete": ExecutorStatus.SUCCEEDED,
+    "paused": ExecutorStatus.STOPPED,
+    "waiting_for_confirmation": ExecutorStatus.RUNNING,
     "finished": ExecutorStatus.SUCCEEDED,
-    "failed": ExecutorStatus.FAILED,
     "error": ExecutorStatus.FAILED,
-    "errored": ExecutorStatus.FAILED,
-    "stopped": ExecutorStatus.STOPPED,
-    "stopping": ExecutorStatus.STOPPED,
-    "cancelled": ExecutorStatus.STOPPED,
-    "canceled": ExecutorStatus.STOPPED,
+    "stuck": ExecutorStatus.FAILED,
+    "deleting": ExecutorStatus.STOPPED,
 }
 
 
@@ -75,29 +78,34 @@ class HttpRequest(Protocol):
 
 
 def _api_root(url: str) -> str:
-    """Return the base URL with the versioned API path applied once."""
+    """Return the base URL with the API path applied once."""
     if "?" in url or "#" in url:
         raise ValueError("the OpenHands URL must not have a query or fragment")
     parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        raise ValueError("the OpenHands URL must be an http or https URL")
     path = parts.path.rstrip("/")
-    suffix = f"/api/{OPENHANDS_API_VERSION}"
-    if path.endswith(suffix):
-        root = path
-    elif path.endswith("/api"):
-        root = f"{path}/{OPENHANDS_API_VERSION}"
-    else:
-        root = f"{path}{suffix}"
-    return urlunsplit((parts.scheme, parts.netloc, root, "", ""))
+    versioned = f"{OPENHANDS_API_PATH}/v1"
+    if path.endswith(versioned):
+        path = path[: -len("/v1")]
+    if not path.endswith(OPENHANDS_API_PATH):
+        path = f"{path}{OPENHANDS_API_PATH}"
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
-def _initial_message(request: ExecutionRequest) -> str:
+def _initial_message(request: ExecutionRequest) -> dict[str, object]:
     """Compose the one message the conversation receives: instructions and snapshot."""
     snapshot = json.dumps(dict(request.snapshot), sort_keys=True, ensure_ascii=False, indent=2)
-    return f"{request.instructions}\n\nWork item snapshot (JSON):\n{snapshot}"
+    text = f"{request.instructions}\n\nWork item snapshot (JSON):\n{snapshot}"
+    return {"role": "user", "content": [{"type": "text", "text": text}]}
 
 
-def _payload(request: ExecutionRequest) -> dict[str, str]:
-    return {"initial_user_msg": _initial_message(request)}
+def _payload(message: Mapping[str, object], profile_id: str) -> dict[str, object]:
+    return {
+        "workspace": {"working_dir": WORKSPACE_DIR},
+        "agent_profile_id": profile_id,
+        "initial_message": dict(message),
+    }
 
 
 def _request_texts(request: ExecutionRequest, payload: str) -> tuple[str, ...]:
@@ -142,9 +150,9 @@ def _conversation_id(document: object) -> str:
 
 def _status_text(document: object) -> str:
     obj = _conversation_document(document)
-    value = obj.get("status")
+    value = obj.get("execution_status")
     if not isinstance(value, str):
-        raise ExecutionError("OpenHands response misses the conversation status")
+        raise ExecutionError("OpenHands response misses the conversation status (execution_status)")
     return value.strip().casefold()
 
 
@@ -207,7 +215,7 @@ def _event_list(document: object) -> list[object]:
 
 def _result_text(document: object) -> str:
     if isinstance(document, Mapping):
-        for key in ("final_message", "result"):
+        for key in ("response", "final_message", "result"):
             value = document.get(key)
             if isinstance(value, str):
                 return value
@@ -221,6 +229,8 @@ def _result_text(document: object) -> str:
 class OpenHandsExecutor:
     """Runs one OpenHands conversation per execution through the HTTP owner."""
 
+    poll_interval: float = DEFAULT_POLL_INTERVAL
+
     def __init__(
         self,
         url: str,
@@ -229,16 +239,20 @@ class OpenHandsExecutor:
         timeout: float = http.DEFAULT_TIMEOUT,
         request: HttpRequest | None = None,
         forbidden_values: Sequence[str] = (),
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         if not url:
             raise ValueError("the OpenHands URL must not be empty")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("the OpenHands timeout must be finite and positive")
+        if not math.isfinite(self.poll_interval) or self.poll_interval < 0:
+            raise ValueError("the OpenHands poll interval must be finite and non-negative")
         self._api_root = _api_root(url)
         self._api_key = api_key
         self._timeout = timeout
         self._request = request
         self._forbidden_values = tuple(forbidden_values)
+        self._sleep = time.sleep if sleep is None else sleep
 
     def capabilities(self) -> frozenset[str]:
         return frozenset({NETWORK_CAPABILITY})
@@ -249,9 +263,8 @@ class OpenHandsExecutor:
     def _headers(self, *, body: bool) -> dict[str, str]:
         headers = {
             "Accept": "application/json",
-            "Authorization": f"Bearer {self._api_key.reveal()}",
+            OPENHANDS_SESSION_HEADER: self._api_key.reveal(),
             "User-Agent": "greenhouses",
-            "X-OpenHands-API-Version": OPENHANDS_API_VERSION,
         }
         if body:
             headers["Content-Type"] = "application/json"
@@ -285,23 +298,42 @@ class OpenHandsExecutor:
     def _conversation_url(self, handle: str, suffix: str = "") -> str:
         return f"{self._api_root}/conversations/{quote(handle, safe='')}{suffix}"
 
+    def _active_profile_id(self) -> str:
+        response = self._send("GET", f"{self._api_root}/agent-profiles")
+        document = _object(self._json(response))
+        active = document.get("active_agent_profile_id")
+        if isinstance(active, str) and active:
+            return active
+        profiles = document.get("profiles")
+        if isinstance(profiles, list):
+            for profile in profiles:
+                if isinstance(profile, Mapping):
+                    value = profile.get("id")
+                    if isinstance(value, str) and value:
+                        return value
+        raise ExecutionError("OpenHands has no active agent profile")
+
     def start(self, request: ExecutionRequest) -> str:
-        payload = _payload(request)
-        serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        message = _initial_message(request)
+        serialized = json.dumps(message, sort_keys=True, separators=(",", ":"))
         _check_request(request, serialized, self._forbidden_values)
+        payload = _payload(message, self._active_profile_id())
         response = self._send("POST", f"{self._api_root}/conversations", body=payload)
         return _conversation_id(self._json(response))
 
     def poll(self, handle: str) -> ExecutorStatus:
         response = self._send("GET", self._conversation_url(handle))
-        return _map_status(_status_text(self._json(response)))
+        status = _map_status(_status_text(self._json(response)))
+        if status is ExecutorStatus.RUNNING and self.poll_interval > 0:
+            self._sleep(self.poll_interval)
+        return status
 
     def result(self, handle: str) -> str:
-        response = self._send("GET", self._conversation_url(handle, "/events"))
+        response = self._send("GET", self._conversation_url(handle, "/agent_final_response"))
         return _result_text(self._json(response))
 
     def stop(self, handle: str) -> None:
         try:
-            self._send("POST", self._conversation_url(handle, "/stop"))
+            self._send("POST", self._conversation_url(handle, "/interrupt"))
         except Exception as error:
             raise ExecutionError("the OpenHands conversation could not be stopped") from error

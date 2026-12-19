@@ -41,6 +41,7 @@ OPENHANDS_CONFIG: Final = {
     "executor": "openhands",
     "openhands_url": "https://openhands.example",
     "openhands_api_key_path": "/etc/greenhouses/openhands.key",
+    "openhands_request_timeout_seconds": 15,
 }
 
 
@@ -51,6 +52,7 @@ def test_load_config_accepts_the_openhands_executor(tmp_path: Path) -> None:
     assert config.openhands_api_key_path == "/etc/greenhouses/openhands.key"
     assert config.executor_command == ()
     assert config.executor_env == ()
+    assert config.openhands_request_timeout_seconds == 15.0
 
 
 def test_load_config_accepts_an_explicit_process_executor(tmp_path: Path) -> None:
@@ -118,16 +120,49 @@ def test_invalid_openhands_api_key_path_is_rejected(tmp_path: Path, value: objec
         load_config(_write(tmp_path, toml_text(values)))
 
 
-def test_optional_openhands_keys_still_validate_types(tmp_path: Path) -> None:
-    values = {**BASE_CONFIG, "openhands_url": 5}
-    with pytest.raises(ValueError, match="openhands_url"):
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("openhands_url", "https://openhands.example"),
+        ("openhands_api_key_path", "/etc/greenhouses/openhands.key"),
+        ("openhands_request_timeout_seconds", 30),
+    ],
+)
+def test_process_executor_rejects_openhands_keys(tmp_path: Path, key: str, value: object) -> None:
+    values = {**BASE_CONFIG, key: value}
+    with pytest.raises(ValueError, match=f"'{key}'"):
         load_config(_write(tmp_path, toml_text(values)))
 
 
-def test_openhands_config_accepts_an_empty_command_when_present(tmp_path: Path) -> None:
-    values = {**OPENHANDS_CONFIG, "executor_command": []}
-    config = load_config(_write(tmp_path, toml_text(values)))
-    assert config.executor_command == ()
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("executor_command", ["/usr/bin/executor"]),
+        ("executor_env", ["HOME"]),
+    ],
+)
+def test_openhands_executor_rejects_process_keys(tmp_path: Path, key: str, value: object) -> None:
+    values = {**OPENHANDS_CONFIG, key: value}
+    with pytest.raises(ValueError, match=f"'{key}'"):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
+@pytest.mark.parametrize(
+    ("value", "needle"),
+    [
+        ("fast", "number"),
+        (True, "number"),
+        (0, "finite and positive"),
+        (float("nan"), "finite and positive"),
+        (float("inf"), "finite and positive"),
+    ],
+)
+def test_invalid_openhands_request_timeout_is_rejected(
+    tmp_path: Path, value: object, needle: str
+) -> None:
+    values = {**OPENHANDS_CONFIG, "openhands_request_timeout_seconds": value}
+    with pytest.raises(ValueError, match=needle):
+        load_config(_write(tmp_path, toml_text(values)))
 
 
 def test_unknown_key_fails_with_the_key_named(tmp_path: Path) -> None:

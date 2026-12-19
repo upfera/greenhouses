@@ -15,9 +15,13 @@ from greenhouses.cli import TriageConfig
 from greenhouses.fakes import FakeGitHub, FakeHttpResponse, triage_artifact_text
 
 FIXTURES: Final = Path(__file__).parent / "fixtures" / "openhands"
+OPENAPI: Final = FIXTURES / "openapi.json"
 OPENHANDS_URL: Final = "https://openhands.test"
 OPENHANDS_KEY: Final = "openhands-api-key-material-123"
-_API_PREFIX: Final = "/api/v1/conversations"
+PROFILE_ID: Final = "c5dbb982-9880-49f5-bf7c-be0b68571435"
+CONVERSATION_ID: Final = "915e6fc9-b732-4d99-9da8-fb806410230e"
+_API_PREFIX: Final = "/api/conversations"
+_PROFILES_PATH: Final = "/api/agent-profiles"
 
 
 def fixture(name: str) -> dict[str, Any]:
@@ -26,7 +30,7 @@ def fixture(name: str) -> dict[str, Any]:
 
 
 def all_fixtures() -> list[Path]:
-    return sorted(FIXTURES.glob("*.json"))
+    return [path for path in sorted(FIXTURES.glob("*.json")) if path.name != OPENAPI.name]
 
 
 def _lower_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
@@ -35,8 +39,9 @@ def _lower_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
 
 def _normalized_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
     normalized = _lower_headers(headers)
-    if "authorization" in normalized:
-        normalized["authorization"] = "***"
+    for credential in ("authorization", "x-session-api-key"):
+        if credential in normalized:
+            normalized[credential] = "***"
     return normalized
 
 
@@ -86,7 +91,7 @@ class FakeOpenHands:
     def __init__(
         self,
         *,
-        statuses: Sequence[str] = ("running", "succeeded"),
+        statuses: Sequence[str] = ("running", "finished"),
         result_message: str | None = None,
         result_events: Sequence[Mapping[str, object]] | None = None,
         stop_status: int = 200,
@@ -95,13 +100,18 @@ class FakeOpenHands:
         self._statuses = list(statuses)
         self._polls = 0
         self._result_message = result_message
-        self._result_events = None if result_events is None else list(result_events)
+        if result_message is None and result_events is not None:
+            for event in reversed(result_events):
+                message = event.get("message")
+                if event.get("source") in {"agent", "assistant"} and isinstance(message, str):
+                    self._result_message = message
+                    break
         self._stop_status = stop_status
         self._timeout_on = timeout_on
         self.calls: list[dict[str, Any]] = []
         self.stops = 0
         self._snapshot: dict[str, str] = {}
-        self._start_id = "conv-1"
+        self._start_id = CONVERSATION_ID
 
     def _record(
         self,
@@ -131,6 +141,17 @@ class FakeOpenHands:
         revision = self._snapshot.get("revision", "")
         return triage_artifact_text(ref, revision, f"Triage comment for issue {ref}.")
 
+    def _message_text(self, document: Mapping[str, object]) -> str:
+        initial = document["initial_message"]
+        assert isinstance(initial, Mapping)
+        content = initial["content"]
+        assert isinstance(content, list)
+        block = content[0]
+        assert isinstance(block, Mapping)
+        text = block["text"]
+        assert isinstance(text, str)
+        return text
+
     def __call__(
         self,
         method: str,
@@ -142,32 +163,50 @@ class FakeOpenHands:
     ) -> FakeHttpResponse:
         self._record(method, url, timeout, headers, body)
         path = urlsplit(url).path
+        if method == "GET" and path == _PROFILES_PATH:
+            self._fail_if_timeout("profile")
+            return self._json(
+                200,
+                {
+                    "profiles": [
+                        {
+                            "id": PROFILE_ID,
+                            "name": "default",
+                            "agent_kind": "openhands",
+                            "revision": 0,
+                        }
+                    ],
+                    "active_agent_profile_id": PROFILE_ID,
+                },
+            )
         if method == "POST" and path == _API_PREFIX:
             self._fail_if_timeout("start")
             document = json.loads((body or b"{}").decode("utf-8"))
-            message = str(document["initial_user_msg"])
+            assert isinstance(document, Mapping)
+            assert document["agent_profile_id"] == PROFILE_ID
+            assert document["workspace"] == {"working_dir": "."}
+            message = self._message_text(document)
             snapshot_text = message.split("Work item snapshot (JSON):\n", 1)[1]
             self._snapshot = json.loads(snapshot_text)
-            return self._json(201, {"id": self._start_id, "status": "running"})
+            return self._json(201, {"id": self._start_id, "execution_status": "idle"})
         if path == f"{_API_PREFIX}/{self._start_id}":
             self._fail_if_timeout("poll")
             status = self._statuses[min(self._polls, len(self._statuses) - 1)]
             self._polls += 1
-            return self._json(200, {"id": self._start_id, "status": status})
-        if path == f"{_API_PREFIX}/{self._start_id}/events":
+            return self._json(200, {"id": self._start_id, "execution_status": status})
+        if path == f"{_API_PREFIX}/{self._start_id}/agent_final_response":
             self._fail_if_timeout("result")
-            events = self._result_events
-            if events is None:
-                message = (
-                    self._default_result() if self._result_message is None else self._result_message
-                )
-                events = [{"source": "agent", "message": message}]
-            return self._json(200, {"events": events})
-        if path == f"{_API_PREFIX}/{self._start_id}/stop":
+            message = (
+                self._default_result() if self._result_message is None else self._result_message
+            )
+            return self._json(200, {"response": message})
+        if path == f"{_API_PREFIX}/{self._start_id}/interrupt":
             self.stops += 1
             self._fail_if_timeout("stop")
-            return self._json(self._stop_status, {"id": self._start_id, "status": "stopped"})
-        return self._json(404, {"message": "not found"})
+            if self._stop_status == 200:
+                return self._json(200, {"success": True})
+            return self._json(self._stop_status, {"detail": "stop failed"})
+        return self._json(404, {"detail": "Not Found"})
 
     def _json(self, status: int, document: object) -> FakeHttpResponse:
         return FakeHttpResponse(status, json.dumps(document).encode("utf-8"), {})
@@ -175,10 +214,11 @@ class FakeOpenHands:
     def sent(self, operation: str) -> dict[str, Any]:
         """Return the last recorded call for ``operation``."""
         paths = {
+            "profile": _PROFILES_PATH,
             "start": _API_PREFIX,
             "poll": f"{_API_PREFIX}/{self._start_id}",
-            "result": f"{_API_PREFIX}/{self._start_id}/events",
-            "stop": f"{_API_PREFIX}/{self._start_id}/stop",
+            "result": f"{_API_PREFIX}/{self._start_id}/agent_final_response",
+            "stop": f"{_API_PREFIX}/{self._start_id}/interrupt",
         }
         matches = [call for call in self.calls if call["path"] == paths[operation]]
         assert matches, f"no {operation} call recorded"

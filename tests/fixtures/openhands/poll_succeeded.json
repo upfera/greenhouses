@@ -3,20 +3,221 @@
     "body": null,
     "headers": {
       "accept": "application/json",
-      "authorization": "***",
       "user-agent": "greenhouses",
-      "x-openhands-api-version": "v1"
+      "x-session-api-key": "***"
     },
     "method": "GET",
-    "path": "/api/v1/conversations/conv-7"
+    "path": "/api/conversations/915e6fc9-b732-4d99-9da8-fb806410230e"
   },
   "response": {
     "body": {
-      "id": "conv-7",
-      "status": "succeeded"
+      "activated_knowledge_skills": [],
+      "agent": {
+        "agent_context": {
+          "current_datetime": "2026-12-19T14:39:48.264074Z",
+          "disabled_skills": [],
+          "load_memory": false,
+          "load_project_skills": true,
+          "load_public_skills": false,
+          "load_user_skills": false,
+          "marketplace_path": "marketplaces/default.json",
+          "project_context": null,
+          "registered_marketplaces": [],
+          "secrets": null,
+          "skills": [],
+          "system_message_suffix": null,
+          "user_message_suffix": null
+        },
+        "condenser": null,
+        "critic": null,
+        "filter_tools_regex": null,
+        "include_action_summary": true,
+        "include_default_tools": [
+          "FinishTool",
+          "SwitchLLMTool"
+        ],
+        "include_security_risk_prediction": true,
+        "kind": "Agent",
+        "llm": {
+          "api_key": null,
+          "api_mode": "chat",
+          "api_version": null,
+          "auth_type": "api_key",
+          "aws_access_key_id": null,
+          "aws_bedrock_runtime_endpoint": null,
+          "aws_profile_name": null,
+          "aws_region_name": null,
+          "aws_role_name": null,
+          "aws_secret_access_key": null,
+          "aws_session_name": null,
+          "aws_session_token": null,
+          "base_url": "http://127.0.0.1:19001/v1",
+          "caching_prompt": true,
+          "capability_overrides": {},
+          "custom_tokenizer": null,
+          "disable_stop_word": false,
+          "disable_vision": null,
+          "drop_params": true,
+          "enable_encrypted_reasoning": true,
+          "extended_thinking_budget": 200000,
+          "extra_headers": null,
+          "force_string_serializer": null,
+          "inline_image_urls": null,
+          "input_cost_per_token": null,
+          "is_subscription": false,
+          "litellm_extra_body": {},
+          "log_completions_folder": "logs/completions",
+          "log_completions_to_file": false,
+          "max_input_tokens": null,
+          "max_message_chars": 30000,
+          "max_output_tokens": null,
+          "model": "openai/mock-model",
+          "model_canonical_name": null,
+          "native_tool_calling": true,
+          "num_retries": 0,
+          "ollama_base_url": null,
+          "openrouter_app_name": "OpenHands",
+          "openrouter_site_url": "https://docs.all-hands.dev/",
+          "output_cost_per_token": null,
+          "prompt_cache_retention": "24h",
+          "provider_connection_id": null,
+          "reasoning_effort": "high",
+          "reasoning_summary": null,
+          "retry_max_wait": 64,
+          "retry_min_wait": 8,
+          "retry_multiplier": 8.0,
+          "seed": null,
+          "stream": true,
+          "stream_idle_timeout": 300.0,
+          "subscription_vendor": null,
+          "temperature": null,
+          "timeout": 300,
+          "top_k": null,
+          "top_p": null,
+          "usage_id": "default"
+        },
+        "mcp_config": {},
+        "persona": null,
+        "security_policy_filename": "security_policy.j2",
+        "system_prompt": null,
+        "system_prompt_filename": "system_prompt.j2",
+        "system_prompt_kwargs": {
+          "llm_security_analyzer": true
+        },
+        "tool_concurrency_limit": 1,
+        "tools": [
+          {
+            "name": "terminal",
+            "params": {}
+          },
+          {
+            "name": "file_editor",
+            "params": {}
+          },
+          {
+            "name": "task_tracker",
+            "params": {}
+          },
+          {
+            "name": "browser_tool_set",
+            "params": {}
+          },
+          {
+            "name": "ask_user",
+            "params": {}
+          }
+        ]
+      },
+      "agent_state": {},
+      "archived_at": null,
+      "available_efforts": [],
+      "available_models": [],
+      "blocked_actions": {},
+      "blocked_messages": {},
+      "client_tools": [],
+      "confirmation_policy": {
+        "kind": "NeverConfirm"
+      },
+      "created_at": "2026-12-19T14:39:48.264944Z",
+      "current_effort": null,
+      "current_model_id": null,
+      "execution_status": "finished",
+      "forked_from_conversation_id": null,
+      "forked_from_event_id": null,
+      "hook_config": null,
+      "id": "915e6fc9-b732-4d99-9da8-fb806410230e",
+      "invoked_skills": [],
+      "last_user_message_id": "16981501-f99c-4c84-8663-08a7fe78211a",
+      "launched_agent_profile": {
+        "agent_profile_id": "c5dbb982-9880-49f5-bf7c-be0b68571435",
+        "integration_refs": null,
+        "llm_profile_ref": null,
+        "revision": 0,
+        "secret_refs": null
+      },
+      "leaf_event_id": "2406f5d1-b57d-4184-a0cb-9820c5c2c86e",
+      "max_budget_per_run": null,
+      "max_iterations": 500,
+      "metrics": null,
+      "parent_conversation_id": null,
+      "persistence_dir": "/tmp/ohconv/915e6fc9b7324d999da8fb806410230e",
+      "runtime_info": {
+        "can_resume": true,
+        "runtime_error": null,
+        "runtime_status": "available"
+      },
+      "secret_registry": {
+        "secret_sources": {}
+      },
+      "security_analyzer": null,
+      "stats": {
+        "usage_to_metrics": {
+          "default": {
+            "accumulated_cost": 0.0,
+            "accumulated_token_usage": {
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "completion_tokens": 103,
+              "context_window": 0,
+              "model": "openai/mock-model",
+              "per_turn_token": 11202,
+              "prompt_tokens": 11101,
+              "reasoning_tokens": 0,
+              "response_id": ""
+            },
+            "cost_by_currency": {},
+            "costs": [],
+            "max_budget_per_task": null,
+            "model_name": "openai/mock-model",
+            "response_latencies": [],
+            "token_usages": []
+          }
+        }
+      },
+      "stuck_detection": true,
+      "sub_conversation_ids": [],
+      "supports_runtime_model_switch": false,
+      "tags": {},
+      "title": "Triage",
+      "tool_module_qualnames": {
+        "ask_user": "openhands.tools.ask_user.definition",
+        "browser_tool_set": "openhands.tools.browser_use.definition",
+        "file_editor": "openhands.tools.file_editor.definition",
+        "task_tracker": "openhands.tools.task_tracker.definition",
+        "terminal": "openhands.tools.terminal.definition"
+      },
+      "updated_at": "2026-12-19T14:39:48.714231Z",
+      "workspace": {
+        "kind": "LocalWorkspace",
+        "working_dir": "."
+      }
     },
     "headers": {
-      "content-type": "application/json"
+      "connection": "close",
+      "content-length": "4408",
+      "content-type": "application/json",
+      "date": "Sat, 19 Dec 2026 14:39:48 GMT",
+      "server": "uvicorn"
     },
     "status": 200
   }

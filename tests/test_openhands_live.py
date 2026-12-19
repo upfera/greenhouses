@@ -54,7 +54,6 @@ def test_live_openhands_conversation_returns_a_valid_triage_artifact() -> None:
     deadline = time.monotonic() + 300.0
     status = executor.poll(handle)
     while status is ExecutorStatus.RUNNING and time.monotonic() < deadline:
-        time.sleep(2.0)
         status = executor.poll(handle)
     if status is not ExecutorStatus.SUCCEEDED:
         if status is ExecutorStatus.RUNNING:

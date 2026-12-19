@@ -3,30 +3,22 @@
     "body": null,
     "headers": {
       "accept": "application/json",
-      "authorization": "***",
       "user-agent": "greenhouses",
-      "x-openhands-api-version": "v1"
+      "x-session-api-key": "***"
     },
     "method": "GET",
-    "path": "/api/v1/conversations/conv-7/events"
+    "path": "/api/conversations/915e6fc9-b732-4d99-9da8-fb806410230e/agent_final_response"
   },
   "response": {
     "body": {
-      "events": [
-        {
-          "id": 1,
-          "message": "Triage the issue.",
-          "source": "user"
-        },
-        {
-          "id": 2,
-          "message": "{\"content\":{\"comment\":\"Triage comment for issue 7.\",\"ref\":\"7\",\"revision\":\"rev-7\"},\"summary\":\"triage\",\"version\":\"1\"}",
-          "source": "agent"
-        }
-      ]
+      "response": "{\"content\":{\"comment\":\"Triage comment for issue 7.\",\"ref\":\"7\",\"revision\":\"rev-7\"},\"summary\":\"triage\",\"version\":\"1\"}"
     },
     "headers": {
-      "content-type": "application/json"
+      "connection": "close",
+      "content-length": "152",
+      "content-type": "application/json",
+      "date": "Sat, 19 Dec 2026 14:39:48 GMT",
+      "server": "uvicorn"
     },
     "status": 200
   }
