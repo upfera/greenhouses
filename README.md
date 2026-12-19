@@ -11,23 +11,23 @@ decisions can be trusted even though the work runs somewhere untrusted.
 ## Status
 
 The first real workflow exists: `greenhouses triage scan --config <path>` scans
-every open issue of one GitHub repository, runs a local executor without any
+every open issue of one GitHub repository, runs the selected executor without any
 GitHub credential, re-reads the issue before publishing, and creates or edits one
-App-authored managed comment per issue revision. The `greenhouses.core` subpackage
+App-authored managed comment per issue revision. The executor is either the local
+process adapter or an OpenHands conversation. The `greenhouses.core` subpackage
 holds the lifecycle, ports and credential boundary, `greenhouses.fakes` implements
 every port in memory (including a fake GitHub transport and a scripted executor),
 `greenhouses.adapters.sqlite` provides durable run state and fenced leases, and
-`greenhouses.roles.triage` holds the first role. `greenhouses.adapters.http` and
-`greenhouses.adapters.process` are the only owners of HTTP and processes, and
-`greenhouses.adapters.github` uses the HTTP owner for App authentication, issue
-reads, pagination and comment writes. The HTTP owner makes one request per call
-with a mandatory timeout, never retries and never follows redirects, so an
-authenticated request is not replayed to another origin.
+`greenhouses.roles.triage` holds the first role and its packaged instructions.
+`greenhouses.adapters.http` and `greenhouses.adapters.process` are the only owners
+of HTTP and processes, and `greenhouses.adapters.github` and
+`greenhouses.adapters.openhands` use the HTTP owner for their requests. The HTTP
+owner makes one request per call with a mandatory timeout, never retries and never
+follows redirects, so an authenticated request is not replayed to another origin.
 
 The offline `greenhouses run` command still walks one built-in sample work item
-through the `echo` role with in-memory ports. There is no hosted executor, no
-scheduling or webhook built in, no secret store, and no role other than `echo` and
-`triage` yet.
+through the `echo` role with in-memory ports. There is no scheduling or webhook
+built in, no secret store, and no role other than `echo` and `triage` yet.
 
 ## Triage scan
 
@@ -46,15 +46,19 @@ App ID and the repository in `owner/name` form.
 
 ### Configuration
 
-The configuration is TOML read with `tomllib`. Every key is required, an unknown
-key fails with the key named, and `executor_timeout_seconds` must be finite and
-positive.
+The configuration is TOML read with `tomllib`. Unknown keys fail with the key
+named, invalid values are rejected, and `executor_timeout_seconds` must be finite
+and positive. `executor` selects `"process"` (the default when the key is omitted)
+or `"openhands"`. The process executor requires `executor_command` and
+`executor_env`; the OpenHands executor requires `openhands_url` and
+`openhands_api_key_path`.
 
 ```toml
 repository = "owner/name"
 app_id = "12345"
 private_key_path = "/etc/greenhouses/triage.pem"
 state_path = "/var/lib/greenhouses/triage.sqlite3"
+executor = "process"
 executor_command = ["/opt/greenhouses/triage-executor"]
 executor_timeout_seconds = 120
 executor_env = ["LANG"]
@@ -65,16 +69,89 @@ executor_env = ["LANG"]
 - `private_key_path` — path to the App private key PEM file. It never reaches the
   executor.
 - `state_path` — SQLite file holding durable run state and fenced leases.
-- `executor_command` — the local executor command as a list of strings. The
-  executor's effective arguments are this command followed by any request arguments;
-  if any argument or any part of the request sent on stdin contains the App key, its
-  path or the installation token, the executor is not started and that issue ends
-  `failed`.
-- `executor_timeout_seconds` — the executor timeout for one issue.
-- `executor_env` — names of parent environment variables passed to the executor;
-  the executor receives `PATH` and exactly these names, nothing else. Any entry
-  whose name or value contains the App key, its path or the installation token is
-  omitted from the child environment.
+- `executor` — `"process"` for the local process executor, or `"openhands"` to run
+  one OpenHands conversation per issue. Omitted means `"process"`.
+- `executor_command` — required for the process executor: the local executor command
+  as a list of strings. The executor's effective arguments are this command
+  followed by any request arguments; if any argument or any part of the request sent
+  on stdin contains the App key, its path or the installation token, the executor is
+  not started and that issue ends `failed`.
+- `executor_timeout_seconds` — the executor timeout for one issue, and the per-request
+  timeout for the OpenHands adapter.
+- `executor_env` — required for the process executor: names of parent environment
+  variables passed to the executor; the executor receives `PATH` and exactly these
+  names, nothing else. Any entry whose name or value contains the App key, its path
+  or the installation token is omitted from the child environment.
+- `openhands_url` — required for the OpenHands executor: the base URL of the
+  OpenHands server, which must be an `http` or `https` URL. The adapter adds the
+  versioned API path.
+- `openhands_api_key_path` — required for the OpenHands executor: path to the
+  OpenHands API key file. The key is a supervisor credential: it is read by the
+  operator's configured scan and sent only in the HTTP `Authorization` header,
+  never in the conversation payload.
+
+An OpenHands configuration looks like:
+
+```toml
+repository = "owner/name"
+app_id = "12345"
+private_key_path = "/etc/greenhouses/triage.pem"
+state_path = "/var/lib/greenhouses/triage.sqlite3"
+executor = "openhands"
+openhands_url = "https://openhands.example"
+openhands_api_key_path = "/etc/greenhouses/openhands.key"
+executor_timeout_seconds = 600
+```
+
+### OpenHands executor
+
+`greenhouses.adapters.openhands` implements the executor port over the OpenHands
+HTTP API, targeting API version `v1` (`OPENHANDS_API_VERSION`). It creates one
+conversation per run: `start` posts the conversation and returns its id, `poll`
+maps the conversation status onto `running`, `succeeded`, `failed` or `stopped`,
+`result` returns the agent's final message unchanged, and `stop` stops the
+conversation. Every call goes through `greenhouses.adapters.http` with the bounded
+`executor_timeout_seconds` timeout; a client timeout or non-success status ends the
+run `failed` with nothing published.
+
+The conversation message carries the work-item snapshot and the triage role's
+packaged instructions only. It contains no App key, installation token or OpenHands
+API key, and model credentials are configured inside OpenHands by the operator and
+never pass through Greenhouses. The role's instructions require the agent's final
+message to be exactly the version `"1"` artifact JSON; the core's strict parser and
+its 1 MiB limit apply, so a malformed, oversized, wrong-item or wrong-revision
+message ends the run `failed` without publication.
+
+The adapter declares the single capability `network`. A run requiring any other
+capability ends `denied` before a conversation is created. When the execution
+budget is spent, the runtime calls `stop` once and the run ends `failed`; a
+conversation that cannot be stopped is reported in the run log and never becomes a
+publication.
+
+Limitations of the OpenHands executor:
+
+- It runs only the triage role, one conversation per issue, with no multi-agent
+  orchestration.
+- It does not stream output or perform cost or token accounting.
+- It declares only `network`; there is no filesystem or process capability.
+- It targets the documented API version `v1` and relies on the operator running and
+  configuring OpenHands, including its model credentials.
+- `stop` is one best-effort request with no retry; a failed stop is reported as a
+  failed run rather than retried.
+
+Live verification is opt-in and skipped unless both `OPENHANDS_URL` and
+`OPENHANDS_API_KEY` are set in the test environment:
+
+```sh
+OPENHANDS_URL=https://openhands.example OPENHANDS_API_KEY=... \
+  uv run --locked --group test --no-build pytest -m live -s tests/test_openhands_live.py
+```
+
+It creates one conversation using the triage role's instructions, waits for the
+terminal status, prints the agent's final message, and validates it as a version
+`"1"` triage artifact. Without those variables the live test is skipped and the
+ordinary suite replays the recorded OpenHands request and response fixtures under
+`tests/fixtures/openhands/`, scrubbed of every key and token.
 
 ### Command and outcomes
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Final
 
 import pytest
 from triage_support import BASE_CONFIG, toml_text
@@ -28,11 +29,86 @@ def test_load_config_reads_every_key(tmp_path: Path) -> None:
         executor_timeout_seconds=30.0,
         executor_env=("HOME", "LANG"),
     )
+    assert config.executor == "process"
+
+
+OPENHANDS_CONFIG: Final = {
+    "repository": "owner/repo",
+    "app_id": 12345,
+    "private_key_path": "/etc/greenhouses/app.pem",
+    "state_path": "/var/lib/greenhouses/state.sqlite3",
+    "executor_timeout_seconds": 30,
+    "executor": "openhands",
+    "openhands_url": "https://openhands.example",
+    "openhands_api_key_path": "/etc/greenhouses/openhands.key",
+}
+
+
+def test_load_config_accepts_the_openhands_executor(tmp_path: Path) -> None:
+    config = load_config(_write(tmp_path, toml_text(OPENHANDS_CONFIG)))
+    assert config.executor == "openhands"
+    assert config.openhands_url == "https://openhands.example"
+    assert config.openhands_api_key_path == "/etc/greenhouses/openhands.key"
+    assert config.executor_command == ()
+    assert config.executor_env == ()
+
+
+def test_load_config_accepts_an_explicit_process_executor(tmp_path: Path) -> None:
+    values = {**BASE_CONFIG, "executor": "process"}
+    assert load_config(_write(tmp_path, toml_text(values))).executor == "process"
 
 
 def test_load_config_accepts_a_string_app_id(tmp_path: Path) -> None:
     values = {**BASE_CONFIG, "app_id": "abc"}
     assert load_config(_write(tmp_path, toml_text(values))).app_id == "abc"
+
+
+@pytest.mark.parametrize("executor", [5, True, "shell", ""])
+def test_invalid_executor_is_rejected(tmp_path: Path, executor: object) -> None:
+    values = {**BASE_CONFIG, "executor": executor}
+    with pytest.raises(ValueError, match="executor"):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
+@pytest.mark.parametrize("missing", ["openhands_url", "openhands_api_key_path"])
+def test_missing_openhands_key_fails_with_the_key_named(tmp_path: Path, missing: str) -> None:
+    values = {key: value for key, value in OPENHANDS_CONFIG.items() if key != missing}
+    with pytest.raises(ValueError, match=f"'{missing}'"):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
+@pytest.mark.parametrize(
+    ("value", "needle"),
+    [
+        ("not-a-url", "http or https URL"),
+        ("ftp://openhands.example", "http or https URL"),
+        ("https://", "http or https URL"),
+        (5, "openhands_url"),
+    ],
+)
+def test_invalid_openhands_url_is_rejected(tmp_path: Path, value: object, needle: str) -> None:
+    values = {**OPENHANDS_CONFIG, "openhands_url": value}
+    with pytest.raises(ValueError, match=needle):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
+@pytest.mark.parametrize("value", ["", 5])
+def test_invalid_openhands_api_key_path_is_rejected(tmp_path: Path, value: object) -> None:
+    values = {**OPENHANDS_CONFIG, "openhands_api_key_path": value}
+    with pytest.raises(ValueError, match="openhands_api_key_path"):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
+def test_optional_openhands_keys_still_validate_types(tmp_path: Path) -> None:
+    values = {**BASE_CONFIG, "openhands_url": 5}
+    with pytest.raises(ValueError, match="openhands_url"):
+        load_config(_write(tmp_path, toml_text(values)))
+
+
+def test_openhands_config_accepts_an_empty_command_when_present(tmp_path: Path) -> None:
+    values = {**OPENHANDS_CONFIG, "executor_command": []}
+    config = load_config(_write(tmp_path, toml_text(values)))
+    assert config.executor_command == ()
 
 
 def test_unknown_key_fails_with_the_key_named(tmp_path: Path) -> None:

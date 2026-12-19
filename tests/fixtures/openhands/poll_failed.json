@@ -1,0 +1,23 @@
+{
+  "request": {
+    "body": null,
+    "headers": {
+      "accept": "application/json",
+      "authorization": "***",
+      "user-agent": "greenhouses",
+      "x-openhands-api-version": "v1"
+    },
+    "method": "GET",
+    "path": "/api/v1/conversations/conv-7"
+  },
+  "response": {
+    "body": {
+      "id": "conv-7",
+      "status": "failed"
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 200
+  }
+}

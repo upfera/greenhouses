@@ -1,0 +1,26 @@
+{
+  "request": {
+    "body": {
+      "initial_user_msg": "You are the Greenhouses triage agent. Triage the work item described by the\nsnapshot in the user message, which carries the issue title, state, labels, body,\nreference and revision.\n\nProduce exactly one comment that helps a maintainer triage the issue. The\ncomment must stay within the issue's subject and must not mention credentials,\ntokens or private keys.\n\nYour final message must be exactly one JSON object and nothing else: no prose,\nno Markdown code fences and no leading or trailing text. It must have exactly\nthese keys, with version \"1\", summary \"triage\", and a content object carrying\nthe snapshot's ref, its revision and your non-empty comment:\n\n{\"version\":\"1\",\"summary\":\"triage\",\"content\":{\"ref\":\"<ref>\",\"revision\":\"<revision>\",\"comment\":\"<comment>\"}}\n\n\nWork item snapshot (JSON):\n{\n  \"body\": \"The issue body.\",\n  \"labels\": \"agent-ready\",\n  \"ref\": \"7\",\n  \"revision\": \"rev-7\",\n  \"state\": \"open\",\n  \"title\": \"Triage me\"\n}"
+    },
+    "headers": {
+      "accept": "application/json",
+      "authorization": "***",
+      "content-type": "application/json",
+      "user-agent": "greenhouses",
+      "x-openhands-api-version": "v1"
+    },
+    "method": "POST",
+    "path": "/api/v1/conversations"
+  },
+  "response": {
+    "body": {
+      "id": "conv-7",
+      "status": "running"
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 201
+  }
+}

@@ -12,7 +12,7 @@ from greenhouses.core import (
     WorkItemRef,
     revision_of,
 )
-from greenhouses.roles.triage import TriageRole
+from greenhouses.roles.triage import TriageRole, instructions
 
 
 def _item() -> WorkItem:
@@ -35,7 +35,9 @@ def test_role_identity_and_request() -> None:
     item = _item()
     request = role.build_request(item)
     assert request.snapshot == {**item.content, "ref": "7", "revision": item.revision}
-    assert request.instructions == ""
+    assert request.instructions == instructions()
+    assert '"version":"1"' in request.instructions
+    assert "final message must be exactly one JSON object" in request.instructions
     assert request.environment == {}
     assert request.arguments == ()
 

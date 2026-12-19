@@ -1,0 +1,33 @@
+{
+  "request": {
+    "body": null,
+    "headers": {
+      "accept": "application/json",
+      "authorization": "***",
+      "user-agent": "greenhouses",
+      "x-openhands-api-version": "v1"
+    },
+    "method": "GET",
+    "path": "/api/v1/conversations/conv-7/events"
+  },
+  "response": {
+    "body": {
+      "events": [
+        {
+          "id": 1,
+          "message": "Triage the issue.",
+          "source": "user"
+        },
+        {
+          "id": 2,
+          "message": "{\"content\":{\"comment\":\"Triage comment for issue 7.\",\"ref\":\"7\",\"revision\":\"rev-7\"},\"summary\":\"triage\",\"version\":\"1\"}",
+          "source": "agent"
+        }
+      ]
+    },
+    "headers": {
+      "content-type": "application/json"
+    },
+    "status": 200
+  }
+}
