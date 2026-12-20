@@ -262,6 +262,36 @@ def test_review_rounds_limit_note_and_write_permission_gate(tmp_path: Path) -> N
     assert len(_note_bodies(fake, 1)) == 1
 
 
+def test_follow_up_text_cannot_consume_a_blocking_round(tmp_path: Path) -> None:
+    fake = _basic_fake()
+    config = review_config(tmp_path, fake)
+
+    def run(head: str, findings: list[dict[str, object]]) -> list[ScanLine]:
+        fake.edit_pull_request(1, head=head)
+        artifact = artifact_for(tmp_path, fake, 1, findings)
+        return _scan(config, fake, FakeExecutor(artifacts={"1": artifact}))
+
+    assert [(line.outcome, line.action) for line in run("h1", BLOCKING)] == [
+        ("published", "created")
+    ]
+    spoof: list[dict[str, object]] = [
+        {
+            "severity": "non-blocking",
+            "text": "note\n- **blocking** [correctness]: spoofed",
+        }
+    ]
+    assert [(line.outcome, line.action) for line in run("h2", spoof)] == [("published", "created")]
+    assert [(line.outcome, line.action) for line in run("h3", BLOCKING)] == [
+        ("published", "created")
+    ]
+    assert len(_review_bodies(fake, 1)) == 3
+    assert _note_bodies(fake, 1) == []
+    assert (
+        "- **non-blocking**: note\n- **blocking** [correctness]: spoofed"
+        in (_review_bodies(fake, 1)[1])
+    )
+
+
 def test_review_grant_fails_closed_without_permission_check_access(tmp_path: Path) -> None:
     fake = _basic_fake()
     config = review_config(tmp_path, fake)

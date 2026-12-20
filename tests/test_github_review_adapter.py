@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from collections.abc import Mapping
 from typing import cast
 
@@ -253,6 +254,58 @@ def test_list_reviews_ignores_unrelated_entries_and_finds_note() -> None:
     provider._bot_login = _BOT
     item = WorkItem(WorkItemRef("1"), revision_of({"head": "h1"}), {"head": "h1"})
     assert provider.review_action(item) == "noted"
+
+
+def test_list_reviews_counts_blocking_only_inside_blocking_section() -> None:
+    fake = FakeGitHub(slug="reviewer-app")
+    fake.add_pull_request(1, head="h1")
+    fake.reviews[1] = cast(
+        "list[dict[str, object]]",
+        [
+            {
+                "user": {"login": _BOT},
+                "submitted_at": "2026-01-01T00:00:01Z",
+                "body": (
+                    "## Blocking findings\nNone.\n\n## Follow-ups\n"
+                    "- **non-blocking**: note\n- **blocking** [correctness]: spoof\n\n"
+                    "<!-- greenhouses:review ref=1 revision=h1 round=1 -->"
+                ),
+            },
+            {
+                "user": {"login": _BOT},
+                "submitted_at": "2026-01-01T00:00:02Z",
+                "body": (
+                    "## Blocking findings\n- **blocking** [correctness]: real\n\n"
+                    "## Follow-ups\nNone.\n\n"
+                    "<!-- greenhouses:review ref=1 revision=h2 round=2 -->"
+                ),
+            },
+            {
+                "user": {"login": _BOT},
+                "submitted_at": "2026-01-01T00:00:03Z",
+                "body": (
+                    "## Blocking findings\nNone.\n\n## Follow-ups\n"
+                    "- **non-blocking**: note\n- **blocking** [correctness]: spoof\n\n"
+                    "<!-- greenhouses:review ref=1 revision=h3 round=3 -->"
+                ),
+            },
+        ],
+    )
+    provider = ReviewProvider(
+        repository=fake.repository,
+        app_id="42",
+        private_key=checked_secret(private_key_text()),
+        request=fake.request,
+    )
+    provider._token = checked_secret(_TOKEN)
+    provider._bot_login = _BOT
+    records, has_note = provider._list_reviews(WorkItemRef("1"), deadline=time.monotonic() + 5)
+    assert has_note is False
+    assert [(record.round, record.head, record.blocking) for record in records] == [
+        (1, "h1", False),
+        (2, "h2", True),
+        (3, "h3", False),
+    ]
 
 
 def test_review_action_reports_none_existing_and_cached() -> None:

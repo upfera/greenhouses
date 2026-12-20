@@ -115,7 +115,9 @@ def _closing_issue(body: str) -> int | None:
 
 
 def _has_blocking(body: str) -> bool:
-    return any(line.strip().startswith("- **blocking**") for line in body.splitlines())
+    """Count blocking findings only inside their rendered section."""
+    lines = _section_lines(body, "blocking findings")
+    return any(line.strip().startswith("- **blocking**") for line in lines)
 
 
 def _timestamp(entry: Mapping[str, object]) -> str:
