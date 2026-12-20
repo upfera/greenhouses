@@ -97,9 +97,10 @@ executor_env = ["LANG"]
   per-request HTTP timeout. When omitted it is `min(executor_timeout_seconds, 30)`,
   so one hanging request does not have to consume the whole execution budget.
 - `openhands_workspace_dir` — optional for the OpenHands executor: the absolute
-  directory on the OpenHands host that the conversation's `LocalWorkspace` uses as
-  its working directory. It defaults to `/workspace` and must be an absolute path;
-  a relative path such as `.` is rejected.
+  POSIX directory on the OpenHands host that the conversation's `LocalWorkspace`
+  uses as its working directory. It defaults to `/workspace` and must be an
+  absolute POSIX path; a relative path such as `.` or a Windows-style path such as
+  `C:\workspace` is rejected.
 
 An OpenHands configuration looks like:
 
@@ -157,7 +158,13 @@ Limitations of the OpenHands executor:
 - It runs only the triage role, one conversation per issue, with no multi-agent
   orchestration.
 - It does not stream output or perform cost or token accounting.
-- It declares only `network`; there is no filesystem or process capability.
+- The `network` capability is only Greenhouses's own capability gate. The agent
+  running in the server's active profile can have terminal, file editor and
+  browser tools on the OpenHands host, and the issue title and body are untrusted
+  input. The credential boundary protects the GitHub App key, its path and the
+  installation token, and the OpenHands API key stays in the supervisor's HTTP
+  header, so none of them reaches the conversation; operators should still use a
+  restricted profile for triage.
 - It targets agent-server `1.73.1` (pinned in
   `tests/fixtures/openhands/openapi.json`) and relies on the operator running and
   configuring OpenHands with an active agent profile, including its model
@@ -167,8 +174,9 @@ Limitations of the OpenHands executor:
   The live check therefore needs the operator's working active profile (for
   example a `greenhouse-triage` profile) to be active on the server.
 - The workspace directory is a path on the OpenHands host, not the Greenhouses
-  host. It must be absolute; `/workspace` is the default and the operator can set
-  `openhands_workspace_dir` to another absolute path that the server can use.
+  host. It must be an absolute POSIX path; `/workspace` is the default and the
+  operator can set `openhands_workspace_dir` to another absolute path that the
+  server can use.
 - The polling interval is a fixed one-second constant while a conversation is
   running; there is no per-run polling configuration.
 - `stop` is one best-effort `/interrupt` request with no retry; a failed stop is
@@ -190,7 +198,9 @@ message, and validates it as a version `"1"` triage artifact. The server must ha
 a working active agent profile with configured model credentials; if the active
 profile's model provider is misconfigured the conversation ends `error` and the
 check fails, so select or configure a working profile (for example
-`greenhouse-triage`) on the OpenHands server before running it. The ordinary suite replays real request and response
+`greenhouse-triage`) on the OpenHands server before running it.
+
+The ordinary suite replays real request and response
 fixtures recorded from agent-server `1.73.1` under `tests/fixtures/openhands/`,
 scrubbed of every key and token, and a contract test checks them and the adapter's
 payloads and routes against the server's pinned OpenAPI document at

@@ -127,6 +127,7 @@ def test_openhands_url_accepts_base_forms(tmp_path: Path, value: str) -> None:
         (".", "absolute path"),
         ("./workspace", "absolute path"),
         ("relative/workspace", "absolute path"),
+        ("C:\\workspace", "absolute path"),
         (5, "openhands_workspace_dir"),
     ],
 )

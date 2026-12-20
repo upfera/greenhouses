@@ -94,7 +94,6 @@ class FakeOpenHands:
         *,
         statuses: Sequence[str] = ("running", "finished"),
         result_message: str | None = None,
-        result_events: Sequence[Mapping[str, object]] | None = None,
         stop_status: int = 200,
         timeout_on: str | None = None,
         workspace_dir: str = DEFAULT_WORKSPACE_DIR,
@@ -102,12 +101,6 @@ class FakeOpenHands:
         self._statuses = list(statuses)
         self._polls = 0
         self._result_message = result_message
-        if result_message is None and result_events is not None:
-            for event in reversed(result_events):
-                message = event.get("message")
-                if event.get("source") in {"agent", "assistant"} and isinstance(message, str):
-                    self._result_message = message
-                    break
         self._stop_status = stop_status
         self._timeout_on = timeout_on
         self._workspace_dir = workspace_dir

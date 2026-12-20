@@ -18,22 +18,17 @@ from openhands_support import (
 
 from greenhouses.adapters import http
 from greenhouses.adapters.openhands import (
-    API_VERSION,
     DEFAULT_POLL_INTERVAL,
     DEFAULT_WORKSPACE_DIR,
     NETWORK_CAPABILITY,
     OPENHANDS_API_VERSION,
     OpenHandsExecutor,
     _api_root,
-    _conversation_document,
     _conversation_id,
-    _event_list,
-    _event_message,
     _map_status,
     _payload,
     _result_text,
     _status_text,
-    _text_of,
 )
 from greenhouses.core import (
     ExecutionError,
@@ -107,13 +102,10 @@ def _json_response(document: object, status: int = 200) -> FakeHttpResponse:
     return FakeHttpResponse(status, json.dumps(document).encode("utf-8"), {})
 
 
-def _profiles(
-    active: object = PROFILE_ID,
-    profiles: object = None,
-) -> FakeHttpResponse:
-    if profiles is None:
-        profiles = [{"id": PROFILE_ID, "name": "default"}]
-    return _json_response({"active_agent_profile_id": active, "profiles": profiles})
+def _profiles(active: object = PROFILE_ID) -> FakeHttpResponse:
+    return _json_response(
+        {"active_agent_profile_id": active, "profiles": [{"id": PROFILE_ID, "name": "default"}]}
+    )
 
 
 def test_recorded_fixtures_replay_start_poll_result_and_stop() -> None:
@@ -131,7 +123,7 @@ def test_recorded_fixtures_replay_start_poll_result_and_stop() -> None:
     )
     executor = _executor(transport)
     assert executor.capabilities() == frozenset({NETWORK_CAPABILITY})
-    assert OPENHANDS_API_VERSION == API_VERSION == "1.73.1"
+    assert OPENHANDS_API_VERSION == "1.73.1"
 
     handle = executor.start(_request())
     assert handle == CONVERSATION_ID
@@ -157,13 +149,15 @@ def test_start_uses_the_configured_absolute_workspace() -> None:
     assert body["workspace"] == {"working_dir": workspace}
 
 
-@pytest.mark.parametrize("workspace", ["", ".", "./workspace", "relative/path", "../up"])
+@pytest.mark.parametrize(
+    "workspace", ["", ".", "./workspace", "relative/path", "../up", "C:\\workspace"]
+)
 def test_relative_workspace_directory_is_rejected(workspace: str) -> None:
     with pytest.raises(ValueError, match="absolute path"):
         _executor(FakeOpenHands(), workspace_dir=workspace)
 
 
-@pytest.mark.parametrize("workspace", ["", ".", "relative/path"])
+@pytest.mark.parametrize("workspace", ["", ".", "relative/path", "C:\\workspace"])
 def test_payload_rejects_a_relative_workspace_directory(workspace: str) -> None:
     with pytest.raises(ValueError, match="absolute path"):
         _payload({"role": "user"}, PROFILE_ID, workspace)
@@ -286,43 +280,16 @@ def test_start_rejects_forbidden_material_before_any_conversation_is_created() -
     assert fake.calls == []
 
 
-def test_start_accepts_conversation_id_field_and_nested_conversation() -> None:
-    responses = [
-        _profiles(),
-        _json_response({"conversation_id": 42}, 201),
-        _profiles(),
-        _json_response({"conversation": {"id": 43}}, 201),
-    ]
-    executor = _executor(_SequenceTransport(responses))
-    assert executor.start(_request()) == "42"
-    assert executor.start(_request()) == "43"
-
-
-def test_start_falls_back_to_the_first_profile_when_none_is_active() -> None:
-    transport = _SequenceTransport(
-        [
-            _profiles(active=None, profiles=[{"name": "first"}, {"id": "profile-7"}]),
-            _json_response({"id": "conv-1"}, 201),
-        ]
-    )
-    assert _executor(transport).start(_request()) == "conv-1"
-    body = json.loads(transport.calls[-1]["body"].decode("utf-8"))
-    assert body["agent_profile_id"] == "profile-7"
-
-
 @pytest.mark.parametrize(
     "document",
     [
-        {"active_agent_profile_id": None, "profiles": []},
-        {"active_agent_profile_id": None, "profiles": "not-a-list"},
-        {
-            "active_agent_profile_id": None,
-            "profiles": [{"name": "missing"}, "not-a-map", {"id": ""}],
-        },
-        {"active_agent_profile_id": "", "profiles": None},
+        {"profiles": [{"id": PROFILE_ID, "name": "default"}]},
+        {"active_agent_profile_id": None, "profiles": [{"id": PROFILE_ID, "name": "default"}]},
+        {"active_agent_profile_id": "", "profiles": [{"id": PROFILE_ID, "name": "default"}]},
+        {"active_agent_profile_id": 7, "profiles": [{"id": PROFILE_ID, "name": "default"}]},
     ],
 )
-def test_start_rejects_a_server_without_an_agent_profile(document: object) -> None:
+def test_start_rejects_a_server_without_an_active_agent_profile(document: object) -> None:
     transport = _SequenceTransport([_json_response(document)])
     with pytest.raises(ExecutionError, match="no active agent profile"):
         _executor(transport).start(_request())
@@ -342,9 +309,23 @@ def test_start_rejects_a_response_without_a_valid_id(document: object) -> None:
         _executor(transport).start(_request())
 
 
-def test_conversation_id_rejects_a_nested_non_object() -> None:
+@pytest.mark.parametrize(
+    "document",
+    [
+        {},
+        {"id": ""},
+        {"id": 7},
+        {"id": ["not", "a", "scalar"]},
+        {"conversation_id": 42},
+        {"conversation": {"id": "nested"}},
+        {"conversation": "nope"},
+    ],
+)
+def test_conversation_id_requires_the_documented_string_id(document: object) -> None:
     with pytest.raises(ExecutionError, match="conversation id"):
-        _conversation_id({"conversation": "nope"})
+        _conversation_id(document)
+    with pytest.raises(ExecutionError, match="non-object"):
+        _conversation_id("not an object")
 
 
 def test_response_errors_are_failed_closed() -> None:
@@ -388,7 +369,7 @@ def test_poll_maps_every_status(text: str, expected: ExecutorStatus) -> None:
     assert _map_status(_status_text({"execution_status": text})) is expected
 
 
-def test_poll_handles_a_nested_conversation_status_and_unknown_status() -> None:
+def test_poll_rejects_unknown_missing_or_nested_status() -> None:
     transport = _SequenceTransport(
         [
             _json_response({"conversation": {"execution_status": "FINISHED"}}),
@@ -397,7 +378,8 @@ def test_poll_handles_a_nested_conversation_status_and_unknown_status() -> None:
         ]
     )
     executor = _executor(transport)
-    assert executor.poll("conv-1") is ExecutorStatus.SUCCEEDED
+    with pytest.raises(ExecutionError, match="conversation status"):
+        executor.poll("conv-1")
     with pytest.raises(ExecutionError, match="unknown conversation status"):
         executor.poll("conv-1")
     with pytest.raises(ExecutionError, match="conversation status"):
@@ -423,72 +405,23 @@ def test_poll_interval_can_be_disabled() -> None:
     assert sleeps == []
 
 
-def test_conversation_document_flattens_a_nested_object() -> None:
-    assert _conversation_document({"conversation": {"id": "x"}}) == {"id": "x"}
-    with pytest.raises(ExecutionError, match="non-object"):
-        _conversation_document("bad")
-
-
-@pytest.mark.parametrize(
-    ("document", "expected"),
-    [
-        ("plain", "plain"),
-        ({"content": "from content"}, "from content"),
-        ({"message": "from message"}, "from message"),
-        ({"content": None, "message": "fallback"}, "fallback"),
-        ([{"text": "first"}, {"text": "second"}], "first\nsecond"),
-        (["plain", 42, {"text": "third"}], "plain\nthird"),
-        ([{"text": 5}], None),
-        ([], None),
-        ({"content": []}, None),
-        ({"content": 42}, None),
-        (42, None),
-    ],
-)
-def test_text_of_extracts_message_blocks(document: object, expected: str | None) -> None:
-    assert _text_of(document) == expected
-
-
-@pytest.mark.parametrize(
-    ("event", "expected"),
-    [
-        ({"source": "agent", "message": "final"}, "final"),
-        ({"source": "ASSISTANT", "message": "assistant final"}, "assistant final"),
-        ({"role": "agent", "message": "role final"}, "role final"),
-        ({"source": "agent", "llm_message": {"content": [{"text": "llm"}]}}, "llm"),
-        ({"source": "agent", "content": [{"text": "one"}, {"text": "two"}]}, "one\ntwo"),
-        ({"source": "agent", "args": {"content": "args"}}, "args"),
-        ({"source": "agent", "message": "", "content": "next"}, "next"),
-        ({"source": "agent", "message": ""}, None),
-        ({"source": "user", "message": "not agent"}, None),
-        ({"source": None, "message": "no source"}, None),
-        ({"source": 7, "message": "bad source"}, None),
-        ({"message": "missing source"}, None),
-        ("not an object", None),
-    ],
-)
-def test_event_message_recognizes_agent_messages_only(event: object, expected: str | None) -> None:
-    assert _event_message(event) == expected
-
-
-@pytest.mark.parametrize("key", ["events", "items", "data"])
-def test_result_reads_every_event_list_shape(key: str) -> None:
+def test_result_text_requires_the_documented_response_field() -> None:
     message = triage_artifact_text("7", "rev-7", "comment")
-    assert _result_text({key: [{"source": "agent", "message": message}]}) == message
-
-
-def test_result_accepts_a_list_and_rejects_missing_content() -> None:
-    message = triage_artifact_text("7", "rev-7", "comment")
-    assert _result_text([{"source": "agent", "message": message}]) == message
     assert _result_text({"response": message}) == message
-    assert _result_text({"final_message": message}) == message
-    assert _result_text({"result": message}) == message
-    with pytest.raises(ExecutionError, match="no conversation events"):
-        _event_list({})
-    with pytest.raises(ExecutionError, match="non-object"):
-        _event_list("not an object")
-    with pytest.raises(ExecutionError, match="no agent final message"):
-        _result_text({"events": [{"source": "user", "message": "nope"}]})
+    for document in (
+        {},
+        {"response": None},
+        {"response": 5},
+        {"final_message": message},
+        {"result": message},
+        {"events": [{"source": "agent", "message": message}]},
+    ):
+        with pytest.raises(ExecutionError, match="no agent final message"):
+            _result_text(document)
+    non_objects: tuple[object, ...] = ("not an object", [])
+    for non_object in non_objects:
+        with pytest.raises(ExecutionError, match="non-object"):
+            _result_text(non_object)
 
 
 def test_result_operation_returns_the_agent_final_message_unchanged() -> None:

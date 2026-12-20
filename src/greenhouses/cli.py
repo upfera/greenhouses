@@ -15,7 +15,7 @@ import time
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 from urllib.parse import urlsplit
 
@@ -168,7 +168,7 @@ def _http_url(data: dict[str, object], key: str) -> str:
 
 def _absolute_path(data: dict[str, object], key: str) -> str:
     value = _require_string(data, key)
-    if not value or not Path(value).is_absolute():
+    if not value or not PurePosixPath(value).is_absolute():
         raise ValueError(f"configuration key {key!r} must be an absolute path")
     return value
 

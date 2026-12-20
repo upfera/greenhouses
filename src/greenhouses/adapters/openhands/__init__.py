@@ -19,7 +19,7 @@ import json
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Final, Protocol
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -27,9 +27,8 @@ from greenhouses.adapters import http
 from greenhouses.core import ExecutionError, ExecutionRequest, ExecutorStatus, SecretValue
 
 # The OpenHands agent-server version this adapter targets; its pinned OpenAPI
-# document lives in tests/fixtures/openhands_openapi.json.
+# document lives in tests/fixtures/openhands/openapi.json.
 OPENHANDS_API_VERSION: Final = "1.73.1"
-API_VERSION: Final = OPENHANDS_API_VERSION
 OPENHANDS_API_PATH: Final = "/api"
 OPENHANDS_SESSION_HEADER: Final = "X-Session-API-Key"
 NETWORK_CAPABILITY: Final = "network"
@@ -102,7 +101,7 @@ def _initial_message(request: ExecutionRequest) -> dict[str, object]:
 
 
 def _workspace_dir(value: str) -> str:
-    if not isinstance(value, str) or not value or not Path(value).is_absolute():
+    if not isinstance(value, str) or not value or not PurePosixPath(value).is_absolute():
         raise ValueError("the OpenHands workspace directory must be an absolute path")
     return value
 
@@ -143,24 +142,16 @@ def _object(document: object) -> Mapping[str, object]:
     return document
 
 
-def _conversation_document(document: object) -> Mapping[str, object]:
-    obj = _object(document)
-    nested = obj.get("conversation")
-    return _object(nested) if isinstance(nested, Mapping) else obj
-
-
 def _conversation_id(document: object) -> str:
-    obj = _conversation_document(document)
+    obj = _object(document)
     value = obj.get("id")
-    if value is None:
-        value = obj.get("conversation_id")
-    if value is None or isinstance(value, (dict, list)):
+    if not isinstance(value, str) or not value:
         raise ExecutionError("OpenHands response misses the conversation id")
-    return str(value)
+    return value
 
 
 def _status_text(document: object) -> str:
-    obj = _conversation_document(document)
+    obj = _object(document)
     value = obj.get("execution_status")
     if not isinstance(value, str):
         raise ExecutionError("OpenHands response misses the conversation status (execution_status)")
@@ -174,67 +165,12 @@ def _map_status(text: str) -> ExecutorStatus:
     return mapped
 
 
-def _text_block(item: object) -> str | None:
-    if isinstance(item, str):
-        return item
-    if isinstance(item, Mapping):
-        text = item.get("text")
-        if isinstance(text, str):
-            return text
-    return None
-
-
-def _text_of(value: object) -> str | None:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, Mapping):
-        forwarded = value.get("content")
-        if forwarded is None:
-            forwarded = value.get("message")
-        return _text_of(forwarded)
-    if isinstance(value, list):
-        parts = [part for item in value if (part := _text_block(item)) is not None]
-        return "\n".join(parts) if parts else None
-    return None
-
-
-def _event_message(event: object) -> str | None:
-    if not isinstance(event, Mapping):
-        return None
-    source = event.get("source")
-    if source is None:
-        source = event.get("role")
-    if not isinstance(source, str) or source.casefold() not in {"agent", "assistant"}:
-        return None
-    for key in ("message", "llm_message", "content", "args"):
-        text = _text_of(event.get(key))
-        if text:
-            return text
-    return None
-
-
-def _event_list(document: object) -> list[object]:
-    if isinstance(document, list):
-        return document
-    obj = _object(document)
-    for key in ("events", "items", "data"):
-        events = obj.get(key)
-        if isinstance(events, list):
-            return events
-    raise ExecutionError("OpenHands returned no conversation events")
-
-
 def _result_text(document: object) -> str:
-    if isinstance(document, Mapping):
-        for key in ("response", "final_message", "result"):
-            value = document.get(key)
-            if isinstance(value, str):
-                return value
-    for event in reversed(_event_list(document)):
-        text = _event_message(event)
-        if text is not None:
-            return text
-    raise ExecutionError("OpenHands returned no agent final message")
+    obj = _object(document)
+    value = obj.get("response")
+    if not isinstance(value, str):
+        raise ExecutionError("OpenHands returned no agent final message")
+    return value
 
 
 class OpenHandsExecutor:
@@ -315,16 +251,9 @@ class OpenHandsExecutor:
         response = self._send("GET", f"{self._api_root}/agent-profiles")
         document = _object(self._json(response))
         active = document.get("active_agent_profile_id")
-        if isinstance(active, str) and active:
-            return active
-        profiles = document.get("profiles")
-        if isinstance(profiles, list):
-            for profile in profiles:
-                if isinstance(profile, Mapping):
-                    value = profile.get("id")
-                    if isinstance(value, str) and value:
-                        return value
-        raise ExecutionError("OpenHands has no active agent profile")
+        if not isinstance(active, str) or not active:
+            raise ExecutionError("OpenHands has no active agent profile")
+        return active
 
     def start(self, request: ExecutionRequest) -> str:
         message = _initial_message(request)
