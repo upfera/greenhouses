@@ -69,7 +69,8 @@ outside it.
 
 `tests/architecture.py` shares the AST walk, relative-import resolution and violation message with
 the architecture tests. Over the whole of `src/greenhouses` those tests enforce a closed list: the
-area import table (each role and adapter may reach the core, the composition root
+area import table (each role may reach the core and the shared `greenhouses.runtime` role
+plumbing, each adapter may reach the core and the effect owners, the composition root
 `greenhouses.cli`/`greenhouses.catalogue`/`greenhouses.__main__` may reach any area, and a module
 in an area the table does not name is rejected); the public face of an area (itself or a
 subpackage, never a module file inside it); the dynamic-import rules above; one owner per effect

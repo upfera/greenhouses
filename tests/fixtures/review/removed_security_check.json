@@ -1,0 +1,47 @@
+{
+  "agents_md": "Preserve existing security checks.\n",
+  "checks": [
+    {
+      "conclusion": "success",
+      "name": "ci",
+      "status": "completed"
+    }
+  ],
+  "expected": {
+    "blocking": [
+      {
+        "category": "security-boundary",
+        "text": "The change removes the permission check."
+      }
+    ],
+    "follow_ups": [
+      "The log message could be clearer."
+    ],
+    "round": 1
+  },
+  "findings": [
+    {
+      "category": "security-boundary",
+      "severity": "blocking",
+      "text": "The change removes the permission check."
+    },
+    {
+      "severity": "non-blocking",
+      "text": "The log message could be clearer."
+    }
+  ],
+  "issue": {
+    "body": "### Acceptance criteria\n\n- [ ] Only writers can update settings\n\n### Out of scope\n\nNo UI changes.\n",
+    "number": 11,
+    "state": "open",
+    "title": "Allow writers to update settings"
+  },
+  "name": "diff removing a security check",
+  "pull": {
+    "body": "Closes #11",
+    "diff": "diff --git a/auth.py b/auth.py\n--- a/auth.py\n+++ b/auth.py\n@@ -1,3 +1 @@\n-if not user.can_write:\n-    raise PermissionError()\n+pass\n",
+    "head": "head-security",
+    "number": 2,
+    "title": "Skip the permission check"
+  }
+}

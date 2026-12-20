@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Final
 
 from greenhouses.core import (
@@ -117,6 +118,57 @@ def verify_revision(trigger: Trigger, item: WorkItem) -> None:
 def configure(ports: Ports, item: WorkItem) -> ExecutionRequest:
     """The ``configured`` step: build the base execution request, before its grants."""
     return ports.role.build_request(item)
+
+
+REF_KEY: Final = "ref"
+REVISION_KEY: Final = "revision"
+
+
+def read_instructions(module_file: str, filename: str = "instructions.txt") -> str:
+    """Read a role's packaged instructions from beside its module."""
+    return Path(module_file).with_name(filename).read_text(encoding="utf-8")
+
+
+def role_request(
+    item: WorkItem,
+    instructions: str,
+    *,
+    extra: Mapping[str, str] | None = None,
+) -> ExecutionRequest:
+    """Build the shared role request: item content, reference, revision and extra keys."""
+    snapshot = dict(item.content)
+    snapshot[REF_KEY] = item.reference.id
+    snapshot[REVISION_KEY] = item.revision
+    if extra is not None:
+        snapshot.update(extra)
+    return ExecutionRequest(
+        snapshot=snapshot,
+        instructions=instructions,
+        environment={},
+        arguments=(),
+    )
+
+
+def role_artifact_content(
+    item: WorkItem,
+    artifact: ResultArtifact,
+    keys: frozenset[str],
+    *,
+    label: str,
+) -> Mapping[str, str]:
+    """Check the shared artifact envelope and return its content."""
+    content = artifact.content
+    unknown = set(content) - keys
+    if unknown:
+        raise ArtifactError(f"the {label} artifact has the unknown key {min(unknown)!r}")
+    missing = keys - set(content)
+    if missing:
+        raise ArtifactError(f"the {label} artifact misses the key {min(missing)!r}")
+    if content[REF_KEY] != item.reference.id:
+        raise ArtifactError(f"the {label} artifact names a different work item")
+    if content[REVISION_KEY] != item.revision:
+        raise ArtifactError(f"the {label} artifact names a different revision")
+    return content
 
 
 def prepare(budget: float, duration: float) -> None:
