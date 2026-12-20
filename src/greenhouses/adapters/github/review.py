@@ -59,6 +59,7 @@ _NOTE_TEXT: Final = (
     "findings. The maintainer decides how to proceed; comment `/review` to allow "
     "one more review round."
 )
+_WRITE_ASSOCIATIONS: Final = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
 
 @dataclass(frozen=True)
@@ -122,11 +123,9 @@ def _timestamp(entry: Mapping[str, object]) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _has_write(collaborator: Mapping[str, object]) -> bool:
-    permissions = collaborator.get("permissions")
-    if not isinstance(permissions, Mapping):
-        return False
-    return any(permissions.get(name) is True for name in ("push", "admin", "maintain"))
+def _has_write(comment: Mapping[str, object]) -> bool:
+    association = comment.get("author_association")
+    return isinstance(association, str) and association.upper() in _WRITE_ASSOCIATIONS
 
 
 def _findings(content: Mapping[str, str]) -> tuple[_Finding, ...]:
@@ -432,38 +431,8 @@ class ReviewProvider(GitHubProvider):
             )
         return records, has_note
 
-    def _write_logins(self, *, deadline: float, token: str) -> set[str]:
-        url = (
-            f"{API_ROOT}/repos/{self._repository}/collaborators"
-            f"?affiliation=all&per_page={self._per_page}&page=1"
-        )
-        try:
-            entries = self._pages(url, deadline=deadline, token=token)
-        except GitHubError:
-            return set()
-        logins: set[str] = set()
-        for entry in entries:
-            if not isinstance(entry, Mapping):
-                continue
-            login = entry.get("login")
-            if isinstance(login, str) and login and _has_write(entry):
-                logins.add(login.casefold())
-        return logins
-
-    def _grant_count(
-        self,
-        comments: list[Mapping[str, object]],
-        cutoff: str,
-        *,
-        deadline: float | None = None,
-        token: str | None = None,
-    ) -> int:
-        if deadline is None:
-            deadline = _deadline(self._timeout)
-        if token is None:
-            token = self._token_text()
+    def _grant_count(self, comments: list[Mapping[str, object]], cutoff: str) -> int:
         count = 0
-        write_logins: set[str] | None = None
         for comment in comments:
             body = comment.get("body")
             if not isinstance(body, str) or body.strip() != "/review":
@@ -474,9 +443,7 @@ class ReviewProvider(GitHubProvider):
                 continue
             if cutoff and _timestamp(comment) <= cutoff:
                 continue
-            if write_logins is None:
-                write_logins = self._write_logins(deadline=deadline, token=token)
-            if login.casefold() not in write_logins:
+            if not _has_write(comment):
                 continue
             count += 1
         return count
@@ -524,9 +491,7 @@ class ReviewProvider(GitHubProvider):
         allowed = 2
         if len(blocking_rows) >= 2:
             comments = self._comments(reference, deadline=deadline)
-            allowed += self._grant_count(
-                comments, blocking_rows[1].submitted_at, deadline=deadline, token=token
-            )
+            allowed += self._grant_count(comments, blocking_rows[1].submitted_at)
         if len(blocking_rows) >= allowed:
             if has_note:
                 action = "suppressed"

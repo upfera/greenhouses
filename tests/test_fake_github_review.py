@@ -69,7 +69,16 @@ def test_fake_pull_request_editing_listing_and_close() -> None:
 
 
 def test_fake_reviews_comments_permissions_and_collaborators() -> None:
-    fake = FakeGitHub()
+    fake = FakeGitHub(
+        app_permissions={
+            "pull_requests": "write",
+            "contents": "read",
+            "issues": "read",
+            "checks": "read",
+            "metadata": "read",
+            "administration": "read",
+        }
+    )
     fake.add_pull_request(1, head="h1")
     fake.add_review(1, author="reviewer-app[bot]", body="comment", event="APPROVE")
     fake.add_review(1, author="reviewer-app[bot]", body="weird", event="OTHER")
@@ -143,7 +152,8 @@ def test_fake_reviews_comments_permissions_and_collaborators() -> None:
         },
         "role_name": "read",
     }
-    denied = fake.request(
+    without_admin = FakeGitHub()
+    denied = without_admin.request(
         "GET",
         "https://api.github.com/repos/owner/repo/collaborators/Other/permission",
         timeout=5.0,
@@ -246,10 +256,61 @@ def test_fake_models_collaborator_endpoint_app_permissions() -> None:
         timeout=5.0,
     )
     assert _body(unknown)["permission"] == "none"
-    without_metadata = FakeGitHub(app_permissions={})
-    denied = without_metadata.request(
-        "GET",
+    documented = FakeGitHub()
+    assert "administration" not in documented.app_permissions
+    for url in (
         "https://api.github.com/repos/owner/repo/collaborators",
-        timeout=5.0,
+        "https://api.github.com/repos/owner/repo/collaborators/Other/permission",
+    ):
+        denied = documented.request("GET", url, timeout=5.0)
+        assert denied.status == 403
+
+
+def test_fake_enforces_documented_app_permissions() -> None:
+    fake = FakeGitHub(slug="reviewer-app")
+    fake.add_pull_request(1, body="Closes #10", head="h1")
+    fake.add_issue(10, body="Issue")
+    fake.add_comment(1, author="maintainer", body="/review", permission="write")
+    fake.add_check_run("h1")
+    fake.set_file("AGENTS.md", "rules", ref="h1")
+    permitted = (
+        "https://api.github.com/repos/owner/repo/pulls",
+        "https://api.github.com/repos/owner/repo/pulls/1",
+        "https://api.github.com/repos/owner/repo/issues/10",
+        "https://api.github.com/repos/owner/repo/issues/1/comments",
+        "https://api.github.com/repos/owner/repo/commits/h1/check-runs",
+        "https://api.github.com/repos/owner/repo/contents/AGENTS.md?ref=h1",
     )
-    assert denied.status == 403
+    for url in permitted:
+        assert fake.request("GET", url, timeout=5.0).status == 200
+    for url in (
+        "https://api.github.com/repos/owner/repo/issues/1/unknown",
+        "https://api.github.com/repos/owner/repo/pulls/1/unknown",
+    ):
+        assert fake.request("GET", url, timeout=5.0).status == 404
+    without_issues = FakeGitHub(
+        slug="reviewer-app",
+        app_permissions={"pull_requests": "write", "contents": "read", "checks": "read"},
+    )
+    without_issues.add_pull_request(1, head="h1")
+    for url in (
+        "https://api.github.com/repos/owner/repo/issues/1/comments",
+        "https://api.github.com/repos/owner/repo/issues/1",
+    ):
+        assert without_issues.request("GET", url, timeout=5.0).status == 403
+    assert (
+        without_issues.request(
+            "GET", "https://api.github.com/repos/owner/repo/pulls/1", timeout=5.0
+        ).status
+        == 200
+    )
+    empty = FakeGitHub(slug="reviewer-app", app_permissions={})
+    empty.add_pull_request(1, head="h1")
+    for url in (
+        "https://api.github.com/repos/owner/repo/pulls/1",
+        "https://api.github.com/repos/owner/repo/commits/h1/check-runs",
+        "https://api.github.com/repos/owner/repo/contents/AGENTS.md",
+    ):
+        assert empty.request("GET", url, timeout=5.0).status == 403
+    root = empty.request("GET", "https://api.github.com/repos/owner/repo", timeout=5.0)
+    assert root.status == 404

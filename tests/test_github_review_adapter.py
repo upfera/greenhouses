@@ -276,25 +276,21 @@ def test_review_action_reports_none_existing_and_cached() -> None:
     assert provider.review_action(item) == "existing"
 
 
-def test_has_write_uses_effective_permission_not_association() -> None:
-    assert _has_write({"author_association": "OWNER"}) is False
-    assert _has_write({"author_association": "MEMBER"}) is False
-    assert _has_write({"author_association": "COLLABORATOR"}) is False
+def test_has_write_uses_comment_author_association() -> None:
+    assert _has_write({"author_association": "OWNER"}) is True
+    assert _has_write({"author_association": "MEMBER"}) is True
+    assert _has_write({"author_association": "COLLABORATOR"}) is True
+    assert _has_write({"author_association": "member"}) is True
+    assert _has_write({"author_association": "NONE"}) is False
+    assert _has_write({"author_association": "CONTRIBUTOR"}) is False
     assert _has_write({"permission": "write"}) is False
-    assert _has_write({"permissions": {"push": True}}) is True
-    assert _has_write({"permissions": {"admin": True}}) is True
-    assert _has_write({"permissions": {"maintain": True}}) is True
-    assert _has_write({"permissions": {"triage": True, "pull": True}}) is False
-    assert _has_write({"permissions": {"push": False}}) is False
-    assert _has_write({"permissions": "bad"}) is False
+    assert _has_write({"permissions": {"push": True}}) is False
+    assert _has_write({"author_association": 5}) is False
     assert _has_write({}) is False
 
 
-def test_grant_count_filters_bodies_users_effective_permissions_and_cutoff() -> None:
+def test_grant_count_filters_bodies_users_associations_and_cutoff() -> None:
     fake = FakeGitHub(slug="reviewer-app")
-    fake.set_permission("maintainer", "write")
-    fake.set_permission("reader", "read")
-    fake.set_permission("member", "read")
     provider = ReviewProvider(
         repository=fake.repository,
         app_id="42",
@@ -309,84 +305,48 @@ def test_grant_count_filters_bodies_users_effective_permissions_and_cutoff() -> 
         {"body": "/review"},
         {"body": "/review", "user": "not-a-mapping"},
         {"body": "/review", "user": {"login": ""}},
-        {"body": "/review", "user": {"login": _BOT}},
-        {"body": "hello", "user": {"login": "maintainer"}},
-        {"body": "/review", "user": {"login": "reader"}},
+        {"body": "/review", "user": {"login": _BOT}, "author_association": "OWNER"},
+        {"body": "hello", "user": {"login": "maintainer"}, "author_association": "MEMBER"},
+        {"body": "/review", "user": {"login": "reader"}, "author_association": "NONE"},
+        {
+            "body": "/review",
+            "user": {"login": "collab"},
+            "author_association": "COLLABORATOR",
+            "created_at": "2026-01-01T00:00:10Z",
+        },
         {
             "body": "/review",
             "user": {"login": "member"},
             "author_association": "MEMBER",
+            "created_at": "2026-01-01T00:00:10Z",
         },
         {
             "body": " /review ",
             "user": {"login": "maintainer"},
+            "author_association": "MEMBER",
             "created_at": "2026-01-01T00:00:10Z",
         },
         {
             "body": "/review",
             "user": {"login": "maintainer"},
+            "author_association": "OWNER",
             "created_at": "2026-01-01T00:00:15Z",
         },
     ]
-    assert provider._grant_count(comments, "") == 2
-    assert provider._grant_count(comments, "2026-01-01T00:00:05Z") == 2
+    assert provider._grant_count(comments, "") == 4
+    assert provider._grant_count(comments, "2026-01-01T00:00:05Z") == 4
     assert provider._grant_count(comments, "2026-01-01T00:00:10Z") == 1
     assert provider._grant_count(comments, "2026-01-01T00:00:20Z") == 0
-    assert [url for _, url in fake.requests].count(
-        "https://api.github.com/repos/owner/repo/collaborators?affiliation=all&per_page=100&page=1"
-    ) == 3
-    assert not any(url.endswith("/collaborators/maintainer/permission") for _, url in fake.requests)
+    assert fake.requests == []
 
 
-def test_grant_count_denies_when_permission_lookup_fails() -> None:
-    provider, _ = _provider([_json({"message": "not found"}, status=404)])
+def test_grant_count_denies_without_author_association_without_a_request() -> None:
+    provider, http = _provider([_json({"message": "must not be requested"}, status=500)])
     comments: list[Mapping[str, object]] = [
         {"body": "/review", "user": {"login": "ghost"}},
     ]
     assert provider._grant_count(comments, "") == 0
-
-
-def test_write_collaborators_follow_pagination_and_ignore_malformed_entries() -> None:
-    provider, http = _provider(
-        [
-            _json(
-                [
-                    "not-a-collaborator",
-                    {"login": 5},
-                    {"login": "", "permissions": {"push": True}},
-                    {"login": "reader", "permissions": {"push": False}},
-                    {"login": "Writer", "permissions": {"push": True}},
-                ]
-            )
-        ]
-    )
-    comments: list[Mapping[str, object]] = [
-        {"body": "/review", "user": {"login": "writer"}},
-        {"body": "/review", "user": {"login": "writer"}},
-        {"body": "/review", "user": {"login": "reader"}},
-    ]
-    assert provider._grant_count(comments, "") == 2
-    assert len(http.calls) == 1
-    assert http.calls[0][1].endswith(
-        "/repos/owner/repo/collaborators?affiliation=all&per_page=100&page=1"
-    )
-    fake = FakeGitHub(slug="reviewer-app", page_size=1)
-    fake.add_collaborator("first", "read")
-    fake.add_collaborator("Second", "write")
-    fake.add_collaborator("third", "admin")
-    provider = ReviewProvider(
-        repository=fake.repository,
-        app_id="42",
-        private_key=checked_secret(private_key_text()),
-        request=fake.request,
-    )
-    provider._token = checked_secret(_TOKEN)
-    provider._bot_login = _BOT
-    assert provider._grant_count([{"body": "/review", "user": {"login": "second"}}], "") == 1
-    listings = [
-        url for _, url in fake.requests if "/collaborators" in url and "/permission" not in url
-    ]
-    assert len(listings) == 3
+    assert http.calls == []
 
 
 def test_read_follows_check_run_pagination() -> None:

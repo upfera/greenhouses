@@ -350,6 +350,10 @@ class FakeGitHub:
         params: Mapping[str, str],
         document: object,
     ) -> FakeHttpResponse | None:
+        if rest[:1] != ["issues"]:
+            return None
+        if not self._app_allows("issues"):
+            return _json_response(403, {"message": "Resource not accessible by integration"})
         if rest == ["issues"]:
             state = params.get("state")
             entries = [
@@ -379,6 +383,10 @@ class FakeGitHub:
         document: object,
         headers: Mapping[str, str] | None,
     ) -> FakeHttpResponse | None:
+        if rest[:1] != ["pulls"]:
+            return None
+        if not self._app_allows("pull_requests"):
+            return _json_response(403, {"message": "Resource not accessible by integration"})
         if rest == ["pulls"]:
             state = params.get("state")
             entries = [
@@ -434,6 +442,8 @@ class FakeGitHub:
 
     def _route_repo(self, rest: list[str], params: Mapping[str, str]) -> FakeHttpResponse | None:
         if len(rest) == 3 and rest[0] == "commits" and rest[2] == "check-runs":
+            if not self._app_allows("checks"):
+                return _json_response(403, {"message": "Resource not accessible by integration"})
             runs = list(self.check_runs.get(rest[1], []))
             requested = int(params.get("per_page", "100"))
             limit = min(requested, self.page_size)
@@ -449,6 +459,8 @@ class FakeGitHub:
             document = {"total_count": len(runs), "check_runs": runs[start : start + limit]}
             return FakeHttpResponse(200, json.dumps(document).encode("utf-8"), headers)
         if len(rest) >= 2 and rest[0] == "contents":
+            if not self._app_allows("contents"):
+                return _json_response(403, {"message": "Resource not accessible by integration"})
             path = "/".join(rest[1:])
             ref = params.get("ref")
             content = self.files.get((path, ref), self.files.get((path, None)))
@@ -462,7 +474,7 @@ class FakeGitHub:
                 },
             )
         if rest == ["collaborators"]:
-            if not self._app_allows("metadata"):
+            if not self._app_allows("administration"):
                 return _json_response(403, {"message": "Resource not accessible by integration"})
             entries = [self._collaborator_json(login) for login in sorted(self.permissions)]
             return self._page("/repos/" + self.repository + "/collaborators", list(entries), params)

@@ -242,11 +242,8 @@ def test_review_rounds_limit_note_and_write_permission_gate(tmp_path: Path) -> N
     assert len(_writes(fake)) == writes_after_note
     fake.add_comment(1, author="maintainer", body="/review", permission="write")
     assert [(line.outcome, line.action) for line in run("h6")] == [("published", "created")]
-    assert not any(url.endswith("/collaborators/maintainer/permission") for _, url in fake.requests)
-    assert any(
-        url.startswith("https://api.github.com/repos/owner/repo/collaborators?")
-        for _, url in fake.requests
-    )
+    assert not any("/collaborators" in url for _, url in fake.requests)
+    assert "administration" not in fake.app_permissions
     reviews = _review_bodies(fake, 1)
     assert len(reviews) == 3
     marker = REVIEW_MARKER.search(reviews[-1])
