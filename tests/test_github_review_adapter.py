@@ -276,21 +276,35 @@ def test_review_action_reports_none_existing_and_cached() -> None:
     assert provider.review_action(item) == "existing"
 
 
-def test_has_write_uses_comment_author_association() -> None:
-    assert _has_write({"author_association": "OWNER"}) is True
-    assert _has_write({"author_association": "MEMBER"}) is True
-    assert _has_write({"author_association": "COLLABORATOR"}) is True
-    assert _has_write({"author_association": "member"}) is True
-    assert _has_write({"author_association": "NONE"}) is False
-    assert _has_write({"author_association": "CONTRIBUTOR"}) is False
-    assert _has_write({"permission": "write"}) is False
-    assert _has_write({"permissions": {"push": True}}) is False
-    assert _has_write({"author_association": 5}) is False
+def test_has_write_uses_effective_permission_not_author_association() -> None:
+    assert _has_write({"permission": "admin"}) is True
+    assert _has_write({"permission": "maintain"}) is True
+    assert _has_write({"permission": "write"}) is True
+    assert _has_write({"permission": "push"}) is True
+    assert _has_write({"permission": "Write"}) is True
+    assert _has_write({"permission": "read"}) is False
+    assert _has_write({"permission": "triage"}) is False
+    assert _has_write({"role_name": "write"}) is True
+    assert _has_write({"role_name": "read"}) is False
+    assert _has_write({"permissions": {"push": True}}) is True
+    assert _has_write({"permissions": {"maintain": True}}) is True
+    assert _has_write({"permissions": {"push": False, "pull": True}}) is False
+    assert _has_write({"author_association": "OWNER"}) is False
+    assert _has_write({"author_association": "MEMBER"}) is False
+    assert _has_write({"author_association": "COLLABORATOR"}) is False
+    assert _has_write({"permission": 5}) is False
     assert _has_write({}) is False
 
 
-def test_grant_count_filters_bodies_users_associations_and_cutoff() -> None:
-    fake = FakeGitHub(slug="reviewer-app")
+def test_grant_count_checks_effective_permission_and_cutoff() -> None:
+    fake = FakeGitHub(
+        slug="reviewer-app",
+        app_permissions={"metadata": "read", "administration": "read"},
+    )
+    fake.set_permission("maintainer", "write")
+    fake.set_permission("collab", "write")
+    fake.set_permission("reader", "read")
+    fake.set_permission("member", "read")
     provider = ReviewProvider(
         repository=fake.repository,
         app_id="42",
@@ -333,20 +347,34 @@ def test_grant_count_filters_bodies_users_associations_and_cutoff() -> None:
             "created_at": "2026-01-01T00:00:15Z",
         },
     ]
-    assert provider._grant_count(comments, "") == 4
-    assert provider._grant_count(comments, "2026-01-01T00:00:05Z") == 4
+    assert provider._grant_count(comments, "") == 3
+    assert provider._grant_count(comments, "2026-01-01T00:00:05Z") == 3
     assert provider._grant_count(comments, "2026-01-01T00:00:10Z") == 1
     assert provider._grant_count(comments, "2026-01-01T00:00:20Z") == 0
-    assert fake.requests == []
+    urls = [url for _, url in fake.requests]
+    assert any("/collaborators/member/permission" in url for url in urls)
+    assert any("/collaborators/maintainer/permission" in url for url in urls)
+    assert fake.requests[0][0] == "GET"
 
 
-def test_grant_count_denies_without_author_association_without_a_request() -> None:
-    provider, http = _provider([_json({"message": "must not be requested"}, status=500)])
+def test_grant_count_fails_closed_when_permission_cannot_be_established() -> None:
+    provider, http = _provider([_json({"message": "forbidden"}, status=403)])
     comments: list[Mapping[str, object]] = [
+        {"body": "/review", "user": {"login": "ghost"}, "author_association": "MEMBER"},
         {"body": "/review", "user": {"login": "ghost"}},
     ]
     assert provider._grant_count(comments, "") == 0
-    assert http.calls == []
+    assert len(http.calls) == 1
+    assert "/collaborators/ghost/permission" in http.calls[0][1]
+
+
+def test_grant_count_rejects_non_object_permission_response() -> None:
+    provider, http = _provider([_json([])])
+    comments: list[Mapping[str, object]] = [
+        {"body": "/review", "user": {"login": "ghost"}, "author_association": "OWNER"},
+    ]
+    assert provider._grant_count(comments, "") == 0
+    assert len(http.calls) == 1
 
 
 def test_read_follows_check_run_pagination() -> None:

@@ -214,6 +214,7 @@ def test_invalid_blocking_finding_ends_failed_and_publishes_nothing(
 
 def test_review_rounds_limit_note_and_write_permission_gate(tmp_path: Path) -> None:
     fake = _basic_fake()
+    fake.app_permissions["administration"] = "read"
     config = review_config(tmp_path, fake)
 
     def run(head: str) -> list[ScanLine]:
@@ -237,13 +238,20 @@ def test_review_rounds_limit_note_and_write_permission_gate(tmp_path: Path) -> N
     assert len(_writes(fake)) == writes_after_note
     assert len(_note_bodies(fake, 1)) == 1
     fake.add_comment(1, author="reader", body="/review", permission="read")
+    fake.add_comment(
+        1,
+        author="org-member",
+        body="/review",
+        permission="read",
+        author_association="MEMBER",
+    )
     fake.add_comment(1, author=fake.bot_login, body="/review", permission="write")
     assert [(line.outcome, line.action) for line in run("h5")] == [("published", "suppressed")]
     assert len(_writes(fake)) == writes_after_note
     fake.add_comment(1, author="maintainer", body="/review", permission="write")
     assert [(line.outcome, line.action) for line in run("h6")] == [("published", "created")]
-    assert not any("/collaborators" in url for _, url in fake.requests)
-    assert "administration" not in fake.app_permissions
+    assert any("/collaborators/org-member/permission" in url for _, url in fake.requests)
+    assert any("/collaborators/maintainer/permission" in url for _, url in fake.requests)
     reviews = _review_bodies(fake, 1)
     assert len(reviews) == 3
     marker = REVIEW_MARKER.search(reviews[-1])
@@ -252,6 +260,26 @@ def test_review_rounds_limit_note_and_write_permission_gate(tmp_path: Path) -> N
     assert [(line.outcome, line.action) for line in run("h7")] == [("published", "suppressed")]
     assert len(_writes(fake)) == writes_after_extra
     assert len(_note_bodies(fake, 1)) == 1
+
+
+def test_review_grant_fails_closed_without_permission_check_access(tmp_path: Path) -> None:
+    fake = _basic_fake()
+    config = review_config(tmp_path, fake)
+    fake.app_permissions.pop("administration", None)
+
+    def run(head: str) -> list[ScanLine]:
+        fake.edit_pull_request(1, head=head)
+        artifact = artifact_for(tmp_path, fake, 1, BLOCKING)
+        return _scan(config, fake, FakeExecutor(artifacts={"1": artifact}))
+
+    assert [(line.outcome, line.action) for line in run("h1")] == [("published", "created")]
+    assert [(line.outcome, line.action) for line in run("h2")] == [("published", "created")]
+    assert [(line.outcome, line.action) for line in run("h3")] == [("published", "noted")]
+    writes_after_note = len(_writes(fake))
+    fake.add_comment(1, author="maintainer", body="/review", permission="write")
+    assert [(line.outcome, line.action) for line in run("h4")] == [("published", "suppressed")]
+    assert len(_writes(fake)) == writes_after_note
+    assert any("/collaborators/maintainer/permission" in url for _, url in fake.requests)
 
 
 def test_second_trigger_for_a_reviewed_head_writes_nothing(tmp_path: Path) -> None:

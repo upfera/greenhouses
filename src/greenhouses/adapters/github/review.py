@@ -17,7 +17,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from greenhouses.adapters import http
 from greenhouses.core import (
@@ -59,7 +59,7 @@ _NOTE_TEXT: Final = (
     "findings. The maintainer decides how to proceed; comment `/review` to allow "
     "one more review round."
 )
-_WRITE_ASSOCIATIONS: Final = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+_WRITE_PERMISSIONS: Final = frozenset({"admin", "maintain", "write", "push"})
 
 
 @dataclass(frozen=True)
@@ -123,9 +123,18 @@ def _timestamp(entry: Mapping[str, object]) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _has_write(comment: Mapping[str, object]) -> bool:
-    association = comment.get("author_association")
-    return isinstance(association, str) and association.upper() in _WRITE_ASSOCIATIONS
+def _has_write(document: Mapping[str, object]) -> bool:
+    """Read effective repository permission; author association proves nothing."""
+    permission = document.get("permission")
+    if isinstance(permission, str) and permission.lower() in _WRITE_PERMISSIONS:
+        return True
+    role = document.get("role_name")
+    if isinstance(role, str) and role.lower() in _WRITE_PERMISSIONS:
+        return True
+    permissions = document.get("permissions")
+    if isinstance(permissions, Mapping):
+        return any(permissions.get(key) is True for key in ("admin", "maintain", "push"))
+    return False
 
 
 def _findings(content: Mapping[str, str]) -> tuple[_Finding, ...]:
@@ -431,7 +440,43 @@ class ReviewProvider(GitHubProvider):
             )
         return records, has_note
 
-    def _grant_count(self, comments: list[Mapping[str, object]], cutoff: str) -> int:
+    def _commenter_has_write(
+        self,
+        login: str,
+        *,
+        deadline: float,
+        token: str,
+        cache: dict[str, bool],
+    ) -> bool:
+        cached = cache.get(login)
+        if cached is not None:
+            return cached
+        timeout = self._remaining(deadline)
+        url = (
+            f"{API_ROOT}/repos/{self._repository}/collaborators/{quote(login, safe='')}/permission"
+        )
+        try:
+            document = self._json("GET", url, timeout=timeout, token=token)
+        except GitHubError:
+            cache[login] = False
+            return False
+        allowed = isinstance(document, Mapping) and _has_write(document)
+        cache[login] = allowed
+        return allowed
+
+    def _grant_count(
+        self,
+        comments: list[Mapping[str, object]],
+        cutoff: str,
+        *,
+        deadline: float | None = None,
+        token: str | None = None,
+    ) -> int:
+        if deadline is None:
+            deadline = _deadline(self._timeout)
+        if token is None:
+            token = self._token_text()
+        cache: dict[str, bool] = {}
         count = 0
         for comment in comments:
             body = comment.get("body")
@@ -443,7 +488,7 @@ class ReviewProvider(GitHubProvider):
                 continue
             if cutoff and _timestamp(comment) <= cutoff:
                 continue
-            if not _has_write(comment):
+            if not self._commenter_has_write(login, deadline=deadline, token=token, cache=cache):
                 continue
             count += 1
         return count
@@ -491,7 +536,12 @@ class ReviewProvider(GitHubProvider):
         allowed = 2
         if len(blocking_rows) >= 2:
             comments = self._comments(reference, deadline=deadline)
-            allowed += self._grant_count(comments, blocking_rows[1].submitted_at)
+            allowed += self._grant_count(
+                comments,
+                blocking_rows[1].submitted_at,
+                deadline=deadline,
+                token=token,
+            )
         if len(blocking_rows) >= allowed:
             if has_note:
                 action = "suppressed"

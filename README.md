@@ -343,9 +343,12 @@ permissions:
 - **Contents: read** — read `AGENTS.md` at the head revision.
 - **Issues: read** — read the closing issue and its comments (`/review`).
 - **Checks: read** — read check runs for the head revision.
-- **Metadata: read** — mandatory for every GitHub App installation. Listing
-  repository collaborators would require `Administration: read`, which is not
-  requested; `/review` authorization uses the comment's `author_association`.
+- **Metadata: read** — mandatory for every GitHub App installation.
+- **Administration: read** (optional) — read a commenter's effective repository
+  permission for `/review` continuation. A comment's `author_association` is not
+  trusted, because a read-only organization member can comment with `MEMBER`.
+  Without this permission the permission check is refused and the role fails
+  closed: no `/review` grants an extra round.
 
 The App's private key (PEM file) is a supervisor credential and never reaches an
 execution. Publication is authored by the App's own bot user, resolved from the
@@ -439,10 +442,12 @@ A round is a published review with at least one blocking finding. After two such
 rounds, the next unreviewed head receives a single note saying the maintainer
 decides and no review; further new heads get nothing until a user with write
 permission comments `/review` on the pull request, which allows exactly one more
-round. Write permission is checked from the `/review` comment's
-`author_association` (`OWNER`, `MEMBER` or `COLLABORATOR`), which the Issues
-read grant provides without any `Administration` permission. The same comment
-from a user without write permission does nothing. A head that was already reviewed is a
+round. Write permission is verified from the commenter's effective repository
+permission (`GET /repos/{owner}/{repo}/collaborators/{login}/permission`), not
+from `author_association`, which a read-only organization member also holds as
+`MEMBER`. If the permission cannot be established the role fails closed and the
+comment does nothing. The same comment from a user without write permission does
+nothing. A head that was already reviewed is a
 duplicate trigger: the second scan writes nothing and reports the recorded
 outcome. Before publishing, the head is read again; a head that moved ends
 `stale` with nothing written.
