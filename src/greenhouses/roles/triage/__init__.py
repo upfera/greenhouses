@@ -8,6 +8,7 @@ non-empty comment, and publishes nothing of its own.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Final
 
 from greenhouses.core import (
@@ -22,7 +23,13 @@ ROLE: Final = "triage"
 REF_KEY: Final = "ref"
 REVISION_KEY: Final = "revision"
 COMMENT_KEY: Final = "comment"
+INSTRUCTIONS_FILE: Final = "instructions.txt"
 _ARTIFACT_KEYS: Final = frozenset({REF_KEY, REVISION_KEY, COMMENT_KEY})
+
+
+def instructions() -> str:
+    """Return the role's instructions shipped as package data."""
+    return Path(__file__).with_name(INSTRUCTIONS_FILE).read_text(encoding="utf-8")
 
 
 class TriageRole(RoleContract):
@@ -40,7 +47,7 @@ class TriageRole(RoleContract):
         snapshot[REVISION_KEY] = item.revision
         return ExecutionRequest(
             snapshot=snapshot,
-            instructions="",
+            instructions=instructions(),
             environment={},
             arguments=(),
         )

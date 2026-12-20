@@ -1,0 +1,36 @@
+{
+  "request": {
+    "body": null,
+    "headers": {
+      "accept": "application/json",
+      "user-agent": "greenhouses",
+      "x-session-api-key": "***"
+    },
+    "method": "GET",
+    "path": "/api/agent-profiles"
+  },
+  "response": {
+    "body": {
+      "active_agent_profile_id": "c5dbb982-9880-49f5-bf7c-be0b68571435",
+      "profiles": [
+        {
+          "agent_kind": "openhands",
+          "available_llm_profile_refs": null,
+          "id": "c5dbb982-9880-49f5-bf7c-be0b68571435",
+          "llm_profile_ref": "default",
+          "mcp_server_refs": null,
+          "name": "default",
+          "revision": 0
+        }
+      ]
+    },
+    "headers": {
+      "connection": "close",
+      "content-length": "265",
+      "content-type": "application/json",
+      "date": "Sat, 19 Dec 2026 14:39:45 GMT",
+      "server": "uvicorn"
+    },
+    "status": 200
+  }
+}

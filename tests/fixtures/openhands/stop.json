@@ -1,0 +1,25 @@
+{
+  "request": {
+    "body": null,
+    "headers": {
+      "accept": "application/json",
+      "user-agent": "greenhouses",
+      "x-session-api-key": "***"
+    },
+    "method": "POST",
+    "path": "/api/conversations/915e6fc9-b732-4d99-9da8-fb806410230e/interrupt"
+  },
+  "response": {
+    "body": {
+      "success": true
+    },
+    "headers": {
+      "connection": "close",
+      "content-length": "16",
+      "content-type": "application/json",
+      "date": "Sat, 19 Dec 2026 14:39:48 GMT",
+      "server": "uvicorn"
+    },
+    "status": 200
+  }
+}

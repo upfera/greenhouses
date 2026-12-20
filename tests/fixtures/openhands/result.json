@@ -1,0 +1,25 @@
+{
+  "request": {
+    "body": null,
+    "headers": {
+      "accept": "application/json",
+      "user-agent": "greenhouses",
+      "x-session-api-key": "***"
+    },
+    "method": "GET",
+    "path": "/api/conversations/915e6fc9-b732-4d99-9da8-fb806410230e/agent_final_response"
+  },
+  "response": {
+    "body": {
+      "response": "{\"content\":{\"comment\":\"Triage comment for issue 7.\",\"ref\":\"7\",\"revision\":\"rev-7\"},\"summary\":\"triage\",\"version\":\"1\"}"
+    },
+    "headers": {
+      "connection": "close",
+      "content-length": "152",
+      "content-type": "application/json",
+      "date": "Sat, 19 Dec 2026 14:39:48 GMT",
+      "server": "uvicorn"
+    },
+    "status": 200
+  }
+}

@@ -24,6 +24,9 @@ packages = ["src/greenhouses"]
 
 [tool.pytest.ini_options]
 addopts = "--cov=greenhouses --cov-report=xml"
+markers = [
+  "live: exercises a real OpenHands server when OPENHANDS_URL and OPENHANDS_API_KEY are set",
+]
 
 [tool.coverage.run]
 branch = true

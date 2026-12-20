@@ -15,11 +15,13 @@ import time
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
+from urllib.parse import urlsplit
 
 from greenhouses.adapters import http
 from greenhouses.adapters.github import GitHubProvider, HttpRequest
+from greenhouses.adapters.openhands import DEFAULT_WORKSPACE_DIR, OpenHandsExecutor
 from greenhouses.adapters.process import ProcessExecutor
 from greenhouses.adapters.sqlite import SQLiteStore
 from greenhouses.core import (
@@ -46,11 +48,36 @@ _CONFIG_KEYS: Final = frozenset(
         "app_id",
         "private_key_path",
         "state_path",
+        "executor",
         "executor_command",
         "executor_timeout_seconds",
         "executor_env",
+        "openhands_url",
+        "openhands_api_key_path",
+        "openhands_request_timeout_seconds",
+        "openhands_workspace_dir",
     }
 )
+_EXECUTORS: Final = frozenset({"process", "openhands"})
+_BASE_KEYS: Final = frozenset(
+    {
+        "repository",
+        "app_id",
+        "private_key_path",
+        "state_path",
+        "executor_timeout_seconds",
+    }
+)
+_PROCESS_ONLY_KEYS: Final = frozenset({"executor_command", "executor_env"})
+_OPENHANDS_ONLY_KEYS: Final = frozenset(
+    {
+        "openhands_url",
+        "openhands_api_key_path",
+        "openhands_request_timeout_seconds",
+        "openhands_workspace_dir",
+    }
+)
+_OPENHANDS_REQUIRED_KEYS: Final = frozenset({"openhands_url", "openhands_api_key_path"})
 
 
 @dataclass(frozen=True)
@@ -64,6 +91,11 @@ class TriageConfig:
     executor_command: tuple[str, ...]
     executor_timeout_seconds: float
     executor_env: tuple[str, ...]
+    executor: str = "process"
+    openhands_url: str | None = None
+    openhands_api_key_path: str | None = None
+    openhands_request_timeout_seconds: float | None = None
+    openhands_workspace_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +114,10 @@ class ScanLine:
 class _SystemClock:
     def now(self) -> float:
         return time.time()
+
+
+def _noop_sleep(_: float) -> None:
+    return None
 
 
 def _require_string(data: dict[str, object], key: str) -> str:
@@ -108,6 +144,53 @@ def _positive_number(data: dict[str, object], key: str) -> float:
     return number
 
 
+def _optional_string(data: dict[str, object], key: str) -> str | None:
+    if key not in data:
+        return None
+    return _require_string(data, key)
+
+
+def _optional_string_list(data: dict[str, object], key: str) -> tuple[str, ...] | None:
+    if key not in data:
+        return None
+    return _string_list(data, key)
+
+
+def _http_url(data: dict[str, object], key: str) -> str:
+    value = _require_string(data, key)
+    parts = urlsplit(value)
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        raise ValueError(f"configuration key {key!r} must be an http or https URL")
+    if "?" in value or "#" in value:
+        raise ValueError(f"configuration key {key!r} must not have a query or fragment")
+    return value
+
+
+def _absolute_path(data: dict[str, object], key: str) -> str:
+    value = _require_string(data, key)
+    if not value or not PurePosixPath(value).is_absolute():
+        raise ValueError(f"configuration key {key!r} must be an absolute path")
+    return value
+
+
+def _executor_name(data: dict[str, object]) -> str:
+    value = data.get("executor", "process")
+    if not isinstance(value, str):
+        raise ValueError("configuration key 'executor' must be a string")
+    if value not in _EXECUTORS:
+        raise ValueError("configuration key 'executor' must be 'process' or 'openhands'")
+    return value
+
+
+def _check_executor_keys(data: dict[str, object], executor: str) -> None:
+    disallowed = _OPENHANDS_ONLY_KEYS if executor == "process" else _PROCESS_ONLY_KEYS
+    mismatched = sorted(disallowed & set(data))
+    if mismatched:
+        raise ValueError(
+            f"configuration key {mismatched[0]!r} is not valid with executor {executor!r}"
+        )
+
+
 def load_config(path: str | Path) -> TriageConfig:
     """Read and validate one TOML scan configuration, naming any offending key."""
     with Path(path).open("rb") as handle:  # NOSONAR - the operator supplies this path
@@ -115,15 +198,35 @@ def load_config(path: str | Path) -> TriageConfig:
     unknown = sorted(set(data) - _CONFIG_KEYS)
     if unknown:
         raise ValueError(f"unknown configuration key {unknown[0]!r}")
-    missing = sorted(_CONFIG_KEYS - set(data))
+    executor = _executor_name(data)
+    _check_executor_keys(data, executor)
+    required = _BASE_KEYS | (
+        _PROCESS_ONLY_KEYS if executor == "process" else _OPENHANDS_REQUIRED_KEYS
+    )
+    missing = sorted(required - set(data))
     if missing:
         raise ValueError(f"missing configuration key {missing[0]!r}")
     app_id = data["app_id"]
     if isinstance(app_id, bool) or not isinstance(app_id, (str, int)):
         raise ValueError("configuration key 'app_id' must be a string or integer")
-    command = _string_list(data, "executor_command")
-    if not command:
+    command = _optional_string_list(data, "executor_command") or ()
+    if executor == "process" and not command:
         raise ValueError("configuration key 'executor_command' must not be empty")
+    env = _optional_string_list(data, "executor_env") or ()
+    openhands_url = _http_url(data, "openhands_url") if "openhands_url" in data else None
+    openhands_key_path = _optional_string(data, "openhands_api_key_path")
+    if executor == "openhands" and not openhands_key_path:
+        raise ValueError("configuration key 'openhands_api_key_path' must not be empty")
+    openhands_request_timeout = (
+        _positive_number(data, "openhands_request_timeout_seconds")
+        if "openhands_request_timeout_seconds" in data
+        else None
+    )
+    openhands_workspace_dir = (
+        _absolute_path(data, "openhands_workspace_dir")
+        if "openhands_workspace_dir" in data
+        else None
+    )
     return TriageConfig(
         repository=_require_string(data, "repository"),
         app_id=str(app_id),
@@ -131,7 +234,12 @@ def load_config(path: str | Path) -> TriageConfig:
         state_path=_require_string(data, "state_path"),
         executor_command=command,
         executor_timeout_seconds=_positive_number(data, "executor_timeout_seconds"),
-        executor_env=_string_list(data, "executor_env"),
+        executor_env=env,
+        executor=executor,
+        openhands_url=openhands_url,
+        openhands_api_key_path=openhands_key_path,
+        openhands_request_timeout_seconds=openhands_request_timeout,
+        openhands_workspace_dir=openhands_workspace_dir,
     )
 
 
@@ -161,21 +269,55 @@ def scan_triage(
     )
     store = SQLiteStore(config.state_path)
     resolved_clock: Clock = _SystemClock() if clock is None else clock
-    resolved_executor = (
-        ProcessExecutor(
+    forbidden = (
+        private_key.reveal(),
+        config.private_key_path,
+        str(Path(config.private_key_path).resolve()),
+        token.reveal(),
+    )
+    if executor is not None:
+        resolved_executor = executor
+    elif config.executor == "openhands":
+        if config.openhands_url is None or config.openhands_api_key_path is None:
+            raise ValueError(
+                "the openhands executor needs openhands_url and openhands_api_key_path"
+            )
+        openhands_key = checked_secret(
+            Path(config.openhands_api_key_path).read_text(encoding="utf-8").strip()
+        )
+        redactor.arm([openhands_key])
+        request_timeout = (
+            config.openhands_request_timeout_seconds
+            if config.openhands_request_timeout_seconds is not None
+            else min(config.executor_timeout_seconds, http.DEFAULT_TIMEOUT)
+        )
+        resolved_executor = OpenHandsExecutor(
+            config.openhands_url,
+            openhands_key,
+            timeout=request_timeout,
+            request=request,
+            forbidden_values=(
+                *forbidden,
+                openhands_key.reveal(),
+                config.openhands_api_key_path,
+                str(Path(config.openhands_api_key_path).resolve()),
+            ),
+            sleep=None if clock is None else _noop_sleep,
+            workspace_dir=(
+                config.openhands_workspace_dir
+                if config.openhands_workspace_dir is not None
+                else DEFAULT_WORKSPACE_DIR
+            ),
+        )
+    elif config.executor == "process":
+        resolved_executor = ProcessExecutor(
             config.executor_command,
             timeout=config.executor_timeout_seconds,
             env_names=config.executor_env,
-            forbidden_values=(
-                private_key.reveal(),
-                config.private_key_path,
-                str(Path(config.private_key_path).resolve()),
-                token.reveal(),
-            ),
+            forbidden_values=forbidden,
         )
-        if executor is None
-        else executor
-    )
+    else:
+        raise ValueError(f"unknown executor {config.executor!r}")
     budget = config.executor_timeout_seconds + 1.0
     run_config = RunConfig(supervisor=supervisor, lease_duration=budget + 60.0)
     artifacts = InMemoryArtifactStore()
