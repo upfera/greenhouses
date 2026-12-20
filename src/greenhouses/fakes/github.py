@@ -397,7 +397,19 @@ class FakeGitHub:
     def _route_repo(self, rest: list[str], params: Mapping[str, str]) -> FakeHttpResponse | None:
         if len(rest) == 3 and rest[0] == "commits" and rest[2] == "check-runs":
             runs = list(self.check_runs.get(rest[1], []))
-            return _json_response(200, {"total_count": len(runs), "check_runs": runs})
+            requested = int(params.get("per_page", "100"))
+            limit = min(requested, self.page_size)
+            page = int(params.get("page", "1"))
+            start = (page - 1) * limit
+            headers: dict[str, str] = {"content-type": "application/json"}
+            if start + limit < len(runs):
+                next_params = dict(params)
+                next_params["page"] = str(page + 1)
+                query = "&".join(f"{key}={value}" for key, value in next_params.items())
+                path = f"/repos/{self.repository}/commits/{rest[1]}/check-runs"
+                headers["link"] = f'<https://api.github.com{path}?{query}>; rel="next"'
+            document = {"total_count": len(runs), "check_runs": runs[start : start + limit]}
+            return FakeHttpResponse(200, json.dumps(document).encode("utf-8"), headers)
         if len(rest) >= 2 and rest[0] == "contents":
             path = "/".join(rest[1:])
             ref = params.get("ref")

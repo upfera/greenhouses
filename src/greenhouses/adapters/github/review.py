@@ -17,6 +17,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import quote, urlsplit
 
 from greenhouses.adapters import http
 from greenhouses.core import (
@@ -38,6 +39,8 @@ from . import (
     GitHubProvider,
     HttpRequest,
     _deadline,
+    _next_url,
+    _page_url,
 )
 
 _DIFF_ACCEPT: Final = "application/vnd.github.v3.diff"
@@ -51,8 +54,7 @@ _NOTE_MARKER: Final = re.compile(
     r"(?:^|\n)<!-- greenhouses:review-note ref=(?P<ref>\S+) "
     r"revision=(?P<revision>\S+) -->\s*\Z"
 )
-_WRITE_ASSOCIATIONS: Final = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-_WRITE_PERMISSIONS: Final = frozenset({"admin", "write", "maintain"})
+_WRITE_PERMISSIONS: Final = frozenset({"admin", "write", "maintain", "push"})
 _NOTE_TEXT: Final = (
     "Greenhouses has reviewed this pull request for two rounds with blocking "
     "findings. The maintainer decides how to proceed; comment `/review` to allow "
@@ -121,14 +123,11 @@ def _timestamp(entry: Mapping[str, object]) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _has_write(comment: Mapping[str, object]) -> bool:
-    association = comment.get("author_association")
-    if isinstance(association, str):
-        return association.upper() in _WRITE_ASSOCIATIONS
-    permission = comment.get("permission")
+def _has_write(permission_document: Mapping[str, object]) -> bool:
+    permission = permission_document.get("permission")
     if isinstance(permission, str):
         return permission.lower() in _WRITE_PERMISSIONS
-    user = comment.get("user")
+    user = permission_document.get("user")
     if isinstance(user, Mapping):
         permissions = user.get("permissions")
         if isinstance(permissions, Mapping):
@@ -275,21 +274,26 @@ class ReviewProvider(GitHubProvider):
         return response.body.decode("utf-8", errors="replace")
 
     def _checks(self, head: str, *, deadline: float, token: str) -> str:
-        document = self._json(
-            "GET",
-            f"{API_ROOT}/repos/{self._repository}/commits/{head}/check-runs?per_page=100&page=1",
-            timeout=self._remaining(deadline),
-            token=token,
+        url = (
+            f"{API_ROOT}/repos/{self._repository}/commits/{head}/check-runs"
+            f"?per_page={self._per_page}&page=1"
         )
-        root = self._object(document)
-        runs = root.get("check_runs")
-        if not isinstance(runs, list):
-            raise GitHubError("GitHub returned check runs without a list")
-        normalized = [
-            {key: str(run.get(key, "")) for key in ("name", "status", "conclusion")}
-            for run in runs
-            if isinstance(run, Mapping)
-        ]
+        expected_path = urlsplit(url).path
+        next_url: str | None = _page_url(url, expected_path)
+        normalized: list[dict[str, str]] = []
+        while next_url is not None:
+            response = self._send("GET", next_url, timeout=self._remaining(deadline), token=token)
+            root = self._object(self._decode(response))
+            runs = root.get("check_runs")
+            if not isinstance(runs, list):
+                raise GitHubError("GitHub returned check runs without a list")
+            normalized.extend(
+                {key: str(run.get(key, "")) for key in ("name", "status", "conclusion")}
+                for run in runs
+                if isinstance(run, Mapping)
+            )
+            link = _next_url(response.headers)
+            next_url = None if link is None else _page_url(link, expected_path)
         return json.dumps(normalized, sort_keys=True, separators=(",", ":"))
 
     def _issue_document(self, number: int, *, deadline: float, token: str) -> Mapping[str, object]:
@@ -434,18 +438,49 @@ class ReviewProvider(GitHubProvider):
             )
         return records, has_note
 
-    def _grant_count(self, comments: list[Mapping[str, object]], cutoff: str) -> int:
+    def _can_write(
+        self, login: str, *, deadline: float, token: str, cache: dict[str, bool]
+    ) -> bool:
+        if login in cache:
+            return cache[login]
+        timeout = self._remaining(deadline)
+        url = (
+            f"{API_ROOT}/repos/{self._repository}/collaborators/{quote(login, safe='')}/permission"
+        )
+        try:
+            document = self._json("GET", url, timeout=timeout, token=token)
+        except GitHubError:
+            result = False
+        else:
+            result = isinstance(document, Mapping) and _has_write(document)
+        cache[login] = result
+        return result
+
+    def _grant_count(
+        self,
+        comments: list[Mapping[str, object]],
+        cutoff: str,
+        *,
+        deadline: float | None = None,
+        token: str | None = None,
+    ) -> int:
+        if deadline is None:
+            deadline = _deadline(self._timeout)
+        if token is None:
+            token = self._token_text()
         count = 0
+        cache: dict[str, bool] = {}
         for comment in comments:
             body = comment.get("body")
             if not isinstance(body, str) or body.strip() != "/review":
                 continue
             user = comment.get("user")
-            if isinstance(user, Mapping) and user.get("login") == self._bot_login:
-                continue
-            if not _has_write(comment):
+            login = user.get("login") if isinstance(user, Mapping) else None
+            if not isinstance(login, str) or not login or login == self._bot_login:
                 continue
             if cutoff and _timestamp(comment) <= cutoff:
+                continue
+            if not self._can_write(login, deadline=deadline, token=token, cache=cache):
                 continue
             count += 1
         return count
@@ -493,7 +528,9 @@ class ReviewProvider(GitHubProvider):
         allowed = 2
         if len(blocking_rows) >= 2:
             comments = self._comments(reference, deadline=deadline)
-            allowed += self._grant_count(comments, blocking_rows[1].submitted_at)
+            allowed += self._grant_count(
+                comments, blocking_rows[1].submitted_at, deadline=deadline, token=token
+            )
         if len(blocking_rows) >= allowed:
             if has_note:
                 action = "suppressed"

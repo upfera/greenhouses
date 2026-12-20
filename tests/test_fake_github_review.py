@@ -139,6 +139,24 @@ def test_fake_checks_files_and_unknown_repo_route() -> None:
         "total_count": 1,
         "check_runs": [{"name": "ci", "status": "completed", "conclusion": "neutral"}],
     }
+    paged = FakeGitHub(page_size=1)
+    paged.add_check_run("h1", name="one")
+    paged.add_check_run("h1", name="two")
+    first = paged.request(
+        "GET",
+        "https://api.github.com/repos/owner/repo/commits/h1/check-runs?per_page=1&page=1",
+        timeout=5.0,
+    )
+    assert _body(first)["total_count"] == 2
+    assert [run["name"] for run in _body(first)["check_runs"]] == ["one"]
+    assert "page=2" in first.headers["link"]
+    second = paged.request(
+        "GET",
+        "https://api.github.com/repos/owner/repo/commits/h1/check-runs?per_page=1&page=2",
+        timeout=5.0,
+    )
+    assert [run["name"] for run in _body(second)["check_runs"]] == ["two"]
+    assert "link" not in second.headers
     fake.set_file("AGENTS.md", "shared\n")
     fake.set_file("AGENTS.md", "at head\n", ref="h1")
     response = fake.request(

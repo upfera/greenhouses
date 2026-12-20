@@ -276,10 +276,13 @@ def test_review_action_reports_none_existing_and_cached() -> None:
     assert provider.review_action(item) == "existing"
 
 
-def test_has_write_checks_association_permission_and_user_flags() -> None:
-    assert _has_write({"author_association": "owner"}) is True
-    assert _has_write({"author_association": "NONE"}) is False
+def test_has_write_uses_effective_permission_not_association() -> None:
+    assert _has_write({"author_association": "OWNER"}) is False
+    assert _has_write({"author_association": "MEMBER"}) is False
+    assert _has_write({"author_association": "COLLABORATOR"}) is False
     assert _has_write({"permission": "Write"}) is True
+    assert _has_write({"permission": "admin"}) is True
+    assert _has_write({"permission": "push"}) is True
     assert _has_write({"permission": "read"}) is False
     assert _has_write({"user": {"permissions": {"push": True}}}) is True
     assert _has_write({"user": {"permissions": {"push": False}}}) is False
@@ -287,23 +290,93 @@ def test_has_write_checks_association_permission_and_user_flags() -> None:
     assert _has_write({}) is False
 
 
-def test_grant_count_filters_bodies_users_permissions_and_cutoff() -> None:
-    provider, _ = _provider([])
+def test_grant_count_filters_bodies_users_effective_permissions_and_cutoff() -> None:
+    fake = FakeGitHub(slug="reviewer-app")
+    fake.set_permission("maintainer", "write")
+    fake.set_permission("reader", "read")
+    fake.set_permission("member", "read")
+    provider = ReviewProvider(
+        repository=fake.repository,
+        app_id="42",
+        private_key=checked_secret(private_key_text()),
+        request=fake.request,
+    )
+    provider._token = checked_secret(_TOKEN)
+    provider._bot_login = _BOT
     comments: list[Mapping[str, object]] = [
         {},
         {"body": 5},
+        {"body": "/review"},
+        {"body": "/review", "user": "not-a-mapping"},
+        {"body": "/review", "user": {"login": ""}},
         {"body": "/review", "user": {"login": _BOT}},
-        {"body": "hello", "author_association": "OWNER"},
-        {"body": "/review", "author_association": "NONE"},
+        {"body": "hello", "user": {"login": "maintainer"}},
+        {"body": "/review", "user": {"login": "reader"}},
+        {
+            "body": "/review",
+            "user": {"login": "member"},
+            "author_association": "MEMBER",
+        },
         {
             "body": " /review ",
-            "author_association": "OWNER",
+            "user": {"login": "maintainer"},
             "created_at": "2026-01-01T00:00:10Z",
         },
+        {
+            "body": "/review",
+            "user": {"login": "maintainer"},
+            "created_at": "2026-01-01T00:00:15Z",
+        },
     ]
-    assert provider._grant_count(comments, "") == 1
-    assert provider._grant_count(comments, "2026-01-01T00:00:05Z") == 1
+    assert provider._grant_count(comments, "") == 2
+    assert provider._grant_count(comments, "2026-01-01T00:00:05Z") == 2
+    assert provider._grant_count(comments, "2026-01-01T00:00:10Z") == 1
     assert provider._grant_count(comments, "2026-01-01T00:00:20Z") == 0
+    assert [url for _, url in fake.requests].count(
+        "https://api.github.com/repos/owner/repo/collaborators/maintainer/permission"
+    ) == 3
+
+
+def test_grant_count_denies_when_permission_lookup_fails() -> None:
+    provider, _ = _provider([_json({"message": "not found"}, status=404)])
+    comments: list[Mapping[str, object]] = [
+        {"body": "/review", "user": {"login": "ghost"}},
+    ]
+    assert provider._grant_count(comments, "") == 0
+
+
+def test_read_follows_check_run_pagination() -> None:
+    provider, http = _provider(
+        [
+            _json(_pull_document(body=None)),
+            _raw("+changed\n"),
+            FakeHttpResponse(
+                200,
+                json.dumps(
+                    {
+                        "check_runs": [
+                            {"name": "first", "status": "completed", "conclusion": "success"}
+                        ]
+                    }
+                ).encode("utf-8"),
+                {
+                    "Link": (
+                        "<https://api.github.com/repos/owner/repo/commits/h1/check-runs"
+                        '?page=2>; rel="next"'
+                    )
+                },
+            ),
+            _json(
+                {"check_runs": [{"name": "second", "status": "completed", "conclusion": "failure"}]}
+            ),
+            _json({"message": "not found"}, status=404),
+        ]
+    )
+    item = provider.read(WorkItemRef("1"))
+    checks = json.loads(item.content["checks"])
+    assert [check["name"] for check in checks] == ["first", "second"]
+    assert http.calls[2][1].endswith("/commits/h1/check-runs?per_page=100&page=1")
+    assert http.calls[3][1].endswith("/commits/h1/check-runs?page=2")
 
 
 def _publication(
