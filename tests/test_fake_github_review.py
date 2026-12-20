@@ -111,20 +111,44 @@ def test_fake_reviews_comments_permissions_and_collaborators() -> None:
     assert fake.issue_comments(1)[1]["author_association"] == "MEMBER"
     fake.comments[1].append({"id": 1, "body": "raw"})
     fake.set_permission("reader", "write")
-    fake.add_collaborator("other")
+    fake.add_collaborator("other", "write")
+    fake.add_collaborator("viewer", "read")
     assert fake.permissions["other"] == "write"
-    permission = fake.request(
+    listed = fake.request(
         "GET",
-        "https://api.github.com/repos/owner/repo/collaborators/other/permission",
+        "https://api.github.com/repos/owner/repo/collaborators?affiliation=all&per_page=100&page=1",
         timeout=5.0,
     )
-    assert _body(permission)["permission"] == "write"
-    unknown = fake.request(
+    assert listed.status == 200
+    entries = {entry["login"]: entry for entry in _body(listed)}
+    assert entries["other"] == {
+        "login": "other",
+        "permissions": {
+            "admin": False,
+            "maintain": False,
+            "push": True,
+            "triage": True,
+            "pull": True,
+        },
+        "role_name": "write",
+    }
+    assert entries["viewer"] == {
+        "login": "viewer",
+        "permissions": {
+            "admin": False,
+            "maintain": False,
+            "push": False,
+            "triage": False,
+            "pull": True,
+        },
+        "role_name": "read",
+    }
+    denied = fake.request(
         "GET",
-        "https://api.github.com/repos/owner/repo/collaborators/nobody/permission",
+        "https://api.github.com/repos/owner/repo/collaborators/Other/permission",
         timeout=5.0,
     )
-    assert _body(unknown)["permission"] == "none"
+    assert denied.status == 403
 
 
 def test_fake_checks_files_and_unknown_repo_route() -> None:
@@ -191,3 +215,41 @@ def test_fake_checks_files_and_unknown_repo_route() -> None:
     fake.add_review(1, author="someone", body="ignored")
     assert fake.pull_reviews(99) == []
     assert fake.issue_comments(99) == []
+
+
+def test_fake_models_collaborator_endpoint_app_permissions() -> None:
+    fake = FakeGitHub(app_permissions={"metadata": "read", "administration": "read"})
+    fake.add_collaborator("Other", "admin")
+    listed = fake.request(
+        "GET",
+        "https://api.github.com/repos/owner/repo/collaborators?per_page=100&page=1",
+        timeout=5.0,
+    )
+    assert listed.status == 200
+    assert _body(listed)[0]["permissions"] == {
+        "admin": True,
+        "maintain": True,
+        "push": True,
+        "triage": True,
+        "pull": True,
+    }
+    permission = fake.request(
+        "GET",
+        "https://api.github.com/repos/owner/repo/collaborators/Other/permission",
+        timeout=5.0,
+    )
+    assert permission.status == 200
+    assert _body(permission)["permission"] == "admin"
+    unknown = fake.request(
+        "GET",
+        "https://api.github.com/repos/owner/repo/collaborators/nobody/permission",
+        timeout=5.0,
+    )
+    assert _body(unknown)["permission"] == "none"
+    without_metadata = FakeGitHub(app_permissions={})
+    denied = without_metadata.request(
+        "GET",
+        "https://api.github.com/repos/owner/repo/collaborators",
+        timeout=5.0,
+    )
+    assert denied.status == 403

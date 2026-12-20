@@ -280,13 +280,13 @@ def test_has_write_uses_effective_permission_not_association() -> None:
     assert _has_write({"author_association": "OWNER"}) is False
     assert _has_write({"author_association": "MEMBER"}) is False
     assert _has_write({"author_association": "COLLABORATOR"}) is False
-    assert _has_write({"permission": "Write"}) is True
-    assert _has_write({"permission": "admin"}) is True
-    assert _has_write({"permission": "push"}) is True
-    assert _has_write({"permission": "read"}) is False
-    assert _has_write({"user": {"permissions": {"push": True}}}) is True
-    assert _has_write({"user": {"permissions": {"push": False}}}) is False
-    assert _has_write({"user": {"permissions": "bad"}}) is False
+    assert _has_write({"permission": "write"}) is False
+    assert _has_write({"permissions": {"push": True}}) is True
+    assert _has_write({"permissions": {"admin": True}}) is True
+    assert _has_write({"permissions": {"maintain": True}}) is True
+    assert _has_write({"permissions": {"triage": True, "pull": True}}) is False
+    assert _has_write({"permissions": {"push": False}}) is False
+    assert _has_write({"permissions": "bad"}) is False
     assert _has_write({}) is False
 
 
@@ -333,8 +333,9 @@ def test_grant_count_filters_bodies_users_effective_permissions_and_cutoff() -> 
     assert provider._grant_count(comments, "2026-01-01T00:00:10Z") == 1
     assert provider._grant_count(comments, "2026-01-01T00:00:20Z") == 0
     assert [url for _, url in fake.requests].count(
-        "https://api.github.com/repos/owner/repo/collaborators/maintainer/permission"
+        "https://api.github.com/repos/owner/repo/collaborators?affiliation=all&per_page=100&page=1"
     ) == 3
+    assert not any(url.endswith("/collaborators/maintainer/permission") for _, url in fake.requests)
 
 
 def test_grant_count_denies_when_permission_lookup_fails() -> None:
@@ -343,6 +344,49 @@ def test_grant_count_denies_when_permission_lookup_fails() -> None:
         {"body": "/review", "user": {"login": "ghost"}},
     ]
     assert provider._grant_count(comments, "") == 0
+
+
+def test_write_collaborators_follow_pagination_and_ignore_malformed_entries() -> None:
+    provider, http = _provider(
+        [
+            _json(
+                [
+                    "not-a-collaborator",
+                    {"login": 5},
+                    {"login": "", "permissions": {"push": True}},
+                    {"login": "reader", "permissions": {"push": False}},
+                    {"login": "Writer", "permissions": {"push": True}},
+                ]
+            )
+        ]
+    )
+    comments: list[Mapping[str, object]] = [
+        {"body": "/review", "user": {"login": "writer"}},
+        {"body": "/review", "user": {"login": "writer"}},
+        {"body": "/review", "user": {"login": "reader"}},
+    ]
+    assert provider._grant_count(comments, "") == 2
+    assert len(http.calls) == 1
+    assert http.calls[0][1].endswith(
+        "/repos/owner/repo/collaborators?affiliation=all&per_page=100&page=1"
+    )
+    fake = FakeGitHub(slug="reviewer-app", page_size=1)
+    fake.add_collaborator("first", "read")
+    fake.add_collaborator("Second", "write")
+    fake.add_collaborator("third", "admin")
+    provider = ReviewProvider(
+        repository=fake.repository,
+        app_id="42",
+        private_key=checked_secret(private_key_text()),
+        request=fake.request,
+    )
+    provider._token = checked_secret(_TOKEN)
+    provider._bot_login = _BOT
+    assert provider._grant_count([{"body": "/review", "user": {"login": "second"}}], "") == 1
+    listings = [
+        url for _, url in fake.requests if "/collaborators" in url and "/permission" not in url
+    ]
+    assert len(listings) == 3
 
 
 def test_read_follows_check_run_pagination() -> None:

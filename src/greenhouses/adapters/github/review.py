@@ -17,7 +17,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from greenhouses.adapters import http
 from greenhouses.core import (
@@ -54,7 +54,6 @@ _NOTE_MARKER: Final = re.compile(
     r"(?:^|\n)<!-- greenhouses:review-note ref=(?P<ref>\S+) "
     r"revision=(?P<revision>\S+) -->\s*\Z"
 )
-_WRITE_PERMISSIONS: Final = frozenset({"admin", "write", "maintain", "push"})
 _NOTE_TEXT: Final = (
     "Greenhouses has reviewed this pull request for two rounds with blocking "
     "findings. The maintainer decides how to proceed; comment `/review` to allow "
@@ -123,16 +122,11 @@ def _timestamp(entry: Mapping[str, object]) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _has_write(permission_document: Mapping[str, object]) -> bool:
-    permission = permission_document.get("permission")
-    if isinstance(permission, str):
-        return permission.lower() in _WRITE_PERMISSIONS
-    user = permission_document.get("user")
-    if isinstance(user, Mapping):
-        permissions = user.get("permissions")
-        if isinstance(permissions, Mapping):
-            return any(permissions.get(name) is True for name in ("push", "admin", "maintain"))
-    return False
+def _has_write(collaborator: Mapping[str, object]) -> bool:
+    permissions = collaborator.get("permissions")
+    if not isinstance(permissions, Mapping):
+        return False
+    return any(permissions.get(name) is True for name in ("push", "admin", "maintain"))
 
 
 def _findings(content: Mapping[str, str]) -> tuple[_Finding, ...]:
@@ -438,23 +432,23 @@ class ReviewProvider(GitHubProvider):
             )
         return records, has_note
 
-    def _can_write(
-        self, login: str, *, deadline: float, token: str, cache: dict[str, bool]
-    ) -> bool:
-        if login in cache:
-            return cache[login]
-        timeout = self._remaining(deadline)
+    def _write_logins(self, *, deadline: float, token: str) -> set[str]:
         url = (
-            f"{API_ROOT}/repos/{self._repository}/collaborators/{quote(login, safe='')}/permission"
+            f"{API_ROOT}/repos/{self._repository}/collaborators"
+            f"?affiliation=all&per_page={self._per_page}&page=1"
         )
         try:
-            document = self._json("GET", url, timeout=timeout, token=token)
+            entries = self._pages(url, deadline=deadline, token=token)
         except GitHubError:
-            result = False
-        else:
-            result = isinstance(document, Mapping) and _has_write(document)
-        cache[login] = result
-        return result
+            return set()
+        logins: set[str] = set()
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            login = entry.get("login")
+            if isinstance(login, str) and login and _has_write(entry):
+                logins.add(login.casefold())
+        return logins
 
     def _grant_count(
         self,
@@ -469,7 +463,7 @@ class ReviewProvider(GitHubProvider):
         if token is None:
             token = self._token_text()
         count = 0
-        cache: dict[str, bool] = {}
+        write_logins: set[str] | None = None
         for comment in comments:
             body = comment.get("body")
             if not isinstance(body, str) or body.strip() != "/review":
@@ -480,7 +474,9 @@ class ReviewProvider(GitHubProvider):
                 continue
             if cutoff and _timestamp(comment) <= cutoff:
                 continue
-            if not self._can_write(login, deadline=deadline, token=token, cache=cache):
+            if write_logins is None:
+                write_logins = self._write_logins(deadline=deadline, token=token)
+            if login.casefold() not in write_logins:
                 continue
             count += 1
         return count

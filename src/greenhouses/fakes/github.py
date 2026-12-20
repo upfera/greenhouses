@@ -16,6 +16,13 @@ from typing import Final
 _NOT_FOUND: Final = 404
 _INSTALLATION_VALUE: Final = "-".join(("fake", "installation", "value"))
 _WRITE_PERMISSIONS: Final = frozenset({"admin", "write", "maintain", "push"})
+_DEFAULT_APP_PERMISSIONS: Final = {
+    "pull_requests": "write",
+    "contents": "read",
+    "issues": "read",
+    "checks": "read",
+    "metadata": "read",
+}
 _REVIEW_STATES: Final = {
     "COMMENT": "COMMENTED",
     "APPROVE": "APPROVED",
@@ -55,11 +62,15 @@ class FakeGitHub:
         slug: str = "triage-app",
         page_size: int = 100,
         token: str = _INSTALLATION_VALUE,
+        app_permissions: Mapping[str, str] | None = None,
     ) -> None:
         self.repository = repository
         self.slug = slug
         self.page_size = page_size
         self.token = token
+        self.app_permissions = dict(
+            _DEFAULT_APP_PERMISSIONS if app_permissions is None else app_permissions
+        )
         self.bot_login = f"{slug}[bot]"
         self.issues: dict[int, dict[str, object]] = {}
         self.comments: dict[int, list[dict[str, object]]] = {}
@@ -394,6 +405,33 @@ class FakeGitHub:
             return self._page(path, list(self.reviews.get(number, [])), params)
         return None
 
+    def _app_allows(self, permission: str) -> bool:
+        return self.app_permissions.get(permission) in {"read", "write"}
+
+    def _collaborator_json(self, login: str) -> dict[str, object]:
+        permission = self.permissions.get(login, "none")
+        rank = {
+            "none": 0,
+            "read": 1,
+            "pull": 1,
+            "triage": 2,
+            "write": 3,
+            "push": 3,
+            "maintain": 4,
+            "admin": 5,
+        }.get(permission, 0)
+        return {
+            "login": login,
+            "permissions": {
+                "admin": rank >= 5,
+                "maintain": rank >= 4,
+                "push": rank >= 3,
+                "triage": rank >= 2,
+                "pull": rank >= 1,
+            },
+            "role_name": permission,
+        }
+
     def _route_repo(self, rest: list[str], params: Mapping[str, str]) -> FakeHttpResponse | None:
         if len(rest) == 3 and rest[0] == "commits" and rest[2] == "check-runs":
             runs = list(self.check_runs.get(rest[1], []))
@@ -423,7 +461,14 @@ class FakeGitHub:
                     "encoding": "base64",
                 },
             )
+        if rest == ["collaborators"]:
+            if not self._app_allows("metadata"):
+                return _json_response(403, {"message": "Resource not accessible by integration"})
+            entries = [self._collaborator_json(login) for login in sorted(self.permissions)]
+            return self._page("/repos/" + self.repository + "/collaborators", list(entries), params)
         if len(rest) == 3 and rest[0] == "collaborators" and rest[2] == "permission":
+            if not self._app_allows("administration"):
+                return _json_response(403, {"message": "Resource not accessible by integration"})
             login = rest[1]
             return _json_response(
                 200,

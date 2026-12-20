@@ -343,7 +343,9 @@ permissions:
 - **Contents: read** — read `AGENTS.md` at the head revision.
 - **Issues: read** — read the closing issue and its comments (`/review`).
 - **Checks: read** — read check runs for the head revision.
-- **Metadata: read** — mandatory for every GitHub App installation.
+- **Metadata: read** — mandatory for every GitHub App installation; also lists
+  the repository's collaborators and their effective permission when a `/review`
+  comment must be authorized. No `Administration` permission is required.
 
 The App's private key (PEM file) is a supervisor credential and never reaches an
 execution. Publication is authored by the App's own bot user, resolved from the
@@ -437,10 +439,12 @@ A round is a published review with at least one blocking finding. After two such
 rounds, the next unreviewed head receives a single note saying the maintainer
 decides and no review; further new heads get nothing until a user with write
 permission comments `/review` on the pull request, which allows exactly one more
-round. The same comment from a user without write permission does nothing. A
-head that was already reviewed is a duplicate trigger: the second scan writes
-nothing and reports the recorded outcome. Before publishing, the head is read
-again; a head that moved ends `stale` with nothing written.
+round. Write permission is checked from the repository collaborator list, which
+the mandatory Metadata read grant already allows. The same comment from a user
+without write permission does nothing. A head that was already reviewed is a
+duplicate trigger: the second scan writes nothing and reports the recorded
+outcome. Before publishing, the head is read again; a head that moved ends
+`stale` with nothing written.
 
 ### Live check
 
