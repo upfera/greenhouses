@@ -10,15 +10,21 @@ decisions can be trusted even though the work runs somewhere untrusted.
 
 ## Status
 
-The first real workflow exists: `greenhouses triage scan --config <path>` scans
+The first real workflows exist: `greenhouses triage scan --config <path>` scans
 every open issue of one GitHub repository, runs the selected executor without any
 GitHub credential, re-reads the issue before publishing, and creates or edits one
-App-authored managed comment per issue revision. The executor is either the local
-process adapter or an OpenHands conversation. The `greenhouses.core` subpackage
-holds the lifecycle, ports and credential boundary, `greenhouses.fakes` implements
-every port in memory (including a fake GitHub transport and a scripted executor),
-`greenhouses.adapters.sqlite` provides durable run state and fenced leases, and
-`greenhouses.roles.triage` holds the first role and its packaged instructions.
+App-authored managed comment per issue revision. `greenhouses review scan --config
+<path>` reviews every open pull request of one repository under its own Reviewer
+App, reads the head, diff, checks, closing issue and `AGENTS.md` at run time,
+publishes one `COMMENT` review per head with blocking findings and follow-ups, and
+stops after bounded blocking rounds. The executor is either the local process
+adapter or an OpenHands conversation. The `greenhouses.core` subpackage holds the
+lifecycle, ports and credential boundary, `greenhouses.fakes` implements every
+port in memory (including a fake GitHub transport and a scripted executor),
+`greenhouses.adapters.sqlite` provides durable run state and fenced leases,
+`greenhouses.runtime` holds the shared lifecycle and role plumbing, and
+`greenhouses.roles.triage` and `greenhouses.roles.review` hold the roles and their
+packaged instructions.
 `greenhouses.adapters.http` and `greenhouses.adapters.process` are the only owners
 of HTTP and processes, and `greenhouses.adapters.github` and
 `greenhouses.adapters.openhands` use the HTTP owner for their requests. The HTTP
@@ -27,7 +33,8 @@ follows redirects, so an authenticated request is not replayed to another origin
 
 The offline `greenhouses run` command still walks one built-in sample work item
 through the `echo` role with in-memory ports. There is no scheduling or webhook
-built in, no secret store, and no role other than `echo` and `triage` yet.
+built in, no secret store, and no role other than `echo`, `triage` and `review`
+yet.
 
 ## Triage scan
 
@@ -138,7 +145,7 @@ ends the run `failed` with nothing published. While a conversation is running,
 `poll` waits a bounded interval of one second; the wait uses an injected sleeper so
 the core runtime stays clock-driven and tests do not wait.
 
-The conversation message carries the work-item snapshot and the triage role's
+The conversation message carries the work-item snapshot and the selected role's
 packaged instructions only. It contains no App key, installation token or OpenHands
 API key. Model credentials are configured inside OpenHands by the operator in the
 server's active agent profile and never pass through Greenhouses. The role's
@@ -155,8 +162,8 @@ publication.
 
 Limitations of the OpenHands executor:
 
-- It runs only the triage role, one conversation per issue, with no multi-agent
-  orchestration.
+- It runs one role per work item (triage or review), one conversation per item,
+  with no multi-agent orchestration.
 - It does not stream output or perform cost or token accounting.
 - The `network` capability is only Greenhouses's own capability gate. The agent
   running in the server's active profile can have terminal, file editor and
@@ -316,6 +323,153 @@ cron entry is:
 The lifecycle, its transition table, the port boundaries, the credential
 boundary, durable leases and publication idempotency are recorded in
 [`docs/adr/`](docs/adr/).
+
+## Review pull requests
+
+`greenhouses.adapters.github` also provides `ReviewProvider`, which reads the
+inputs of one pull request at run time — its head revision, diff, check results,
+the issue its body closes with `Closes #N` (including that issue's acceptance
+criteria and Out of scope), and `AGENTS.md` at the head — and validates and
+publishes review artifacts as the Reviewer App. It never checks out or runs the
+pull request's code.
+
+### Reviewer App permissions
+
+Create a GitHub App installed on the repository and grant it these repository
+permissions:
+
+- **Pull requests: read and write** — read pull requests, diffs and reviews, and
+  create one `COMMENT` review or maintainer note.
+- **Contents: read** — read `AGENTS.md` at the head revision.
+- **Issues: read** — read the closing issue and its comments (`/review`).
+- **Checks: read** — read check runs for the head revision.
+- **Metadata: read** — mandatory for every GitHub App installation.
+- **Administration: read** — read a commenter's effective repository permission
+  for `/review` continuation (`GET /repos/{owner}/{repo}/collaborators/{login}/permission`,
+  which requires this grant). A comment's `author_association` is not trusted,
+  because a read-only organization member can comment with `MEMBER`. If the
+  permission cannot be established the role fails closed and the comment does
+  nothing, so install the App with this permission whenever `/review`
+  continuation is expected to work.
+
+The App's private key (PEM file) is a supervisor credential and never reaches an
+execution. Publication is authored by the App's own bot user, resolved from the
+App slug.
+
+### Configuration
+
+The review scan uses the same validated TOML keys as the triage scan:
+`repository`, `app_id`, `private_key_path`, `state_path`, `executor`,
+`executor_command`, `executor_env`, `executor_timeout_seconds`, and the optional
+OpenHands keys `openhands_url`, `openhands_api_key_path`,
+`openhands_request_timeout_seconds` and `openhands_workspace_dir`. Unknown keys
+and executor-specific keys for the other executor are rejected with the key
+named; `executor_timeout_seconds` must be finite and positive.
+
+```toml
+repository = "owner/name"
+app_id = "67890"
+private_key_path = "/etc/greenhouses/review.pem"
+state_path = "/var/lib/greenhouses/review.sqlite3"
+executor = "process"
+executor_command = ["/opt/greenhouses/review-executor"]
+executor_timeout_seconds = 120
+executor_env = ["LANG"]
+```
+
+An OpenHands configuration changes `executor` to `"openhands"` and supplies
+`openhands_url` and `openhands_api_key_path` instead of the process keys, as for
+triage. Executor-specific keys for the other executor are rejected rather than
+ignored. The executor never receives the Reviewer App private key, its path or
+the installation token.
+
+### Command and outcomes
+
+```sh
+python -m greenhouses review scan --config /etc/greenhouses/review.toml
+```
+
+The scan authenticates the Reviewer App, lists every open pull request, runs one
+core run per pull request and prints one line per pull request:
+
+```text
+pull request 1: published created
+pull request 2: stale
+pull request 3: failed
+```
+
+The exit code is non-zero when any pull request ended `failed`. The scan never
+approves, never requests changes through GitHub's review state and never edits
+the pull request or its description.
+
+### Findings artifact
+
+The executor receives the snapshot read at run time plus the role's packaged
+instructions in `greenhouses.roles.review` and writes a version `"1"` artifact
+whose `content` has `ref`, `revision` and `findings`, where `findings` is a
+JSON-encoded array of finding objects:
+
+```json
+{
+  "version": "1",
+  "summary": "review",
+  "content": {
+    "ref": "1",
+    "revision": "<the revision from the snapshot>",
+    "findings": "[{\"severity\":\"blocking\",\"text\":\"Removed the permission check.\",\"category\":\"security-boundary\"},{\"severity\":\"non-blocking\",\"text\":\"Consider a clearer name.\"}]"
+  }
+}
+```
+
+Each finding has a `severity` of `blocking` or `non-blocking` and a non-empty
+`text`. Every blocking finding also has a `category` from the closed set
+`correctness`, `security-boundary`, `data-loss`, `acceptance-criterion`. An
+`acceptance-criterion` finding names the 1-based `criterion_index` of the
+closing issue's acceptance criteria. A blocking finding without a category, with
+an unknown category, or with an index the issue does not have ends the run
+`failed` and publishes nothing. A finding the closing issue's Out of scope
+covers is non-blocking and is listed under Follow-ups.
+
+### Publication, rounds and re-check
+
+One published review is a pull-request review with event `COMMENT`, authored by
+the Reviewer App, listing blocking findings first and Follow-ups second, with the
+hidden marker
+`<!-- greenhouses:review ref=<ref> revision=<head> round=<round> blocking=<0|1> -->`.
+Blocking findings carry their category and severity; Follow-ups carry the
+non-blocking severity. The marker records whether the review carried a blocking
+finding from the structured findings, so finding text cannot affect the round
+count. The role never approves, never requests changes through GitHub's review
+state and never edits the pull request.
+
+A round is a published review with at least one blocking finding. After two such
+rounds, the next unreviewed head receives a single note saying the maintainer
+decides and no review; further new heads get nothing until a user with write
+permission comments `/review` on the pull request, which allows exactly one more
+round. Write permission is verified from the commenter's effective repository
+permission (`GET /repos/{owner}/{repo}/collaborators/{login}/permission`), not
+from `author_association`, which a read-only organization member also holds as
+`MEMBER`. If the permission cannot be established the role fails closed and the
+comment does nothing. The same comment from a user without write permission does
+nothing. A head that was already reviewed is a
+duplicate trigger: the second scan writes nothing and reports the recorded
+outcome. Before publishing, the head is read again immediately before a review
+or maintainer note is submitted; a head that moved ends `stale` with nothing
+written.
+
+### Live check
+
+The opt-in live review check is skipped unless the Reviewer App and a test pull
+request are supplied; it publishes one review, prints its author and marker, then
+publishes the same head again and checks that nothing was written:
+
+```sh
+GREENHOUSES_REVIEW_REPOSITORY=owner/test-repo \
+GREENHOUSES_REVIEW_APP_ID=12345 \
+GREENHOUSES_REVIEW_PRIVATE_KEY_PATH=/etc/greenhouses/review.pem \
+GREENHOUSES_REVIEW_PR=1 \
+  uv run --locked --group test --no-build pytest -m live -s tests/test_review_live.py
+```
 
 ## Running the lifecycle offline
 
@@ -495,7 +649,8 @@ rule applies. On top of that walk, the architecture tests enforce a closed list:
 - **Areas.** An area is `greenhouses.<name>` for a top-level package, or
   `greenhouses.roles.<name>` and `greenhouses.adapters.<name>` for one role or
   adapter. A module belongs to the deepest area that contains it, and the area
-  table says which areas it may import; a module in an area the table does not
+  table says which areas it may import; a role may reach the core and the shared
+  `greenhouses.runtime` role plumbing, a module in an area the table does not
   name is rejected.
 - **Public face.** Across areas an import may name the area itself or a
   subpackage, never a module file inside the area.

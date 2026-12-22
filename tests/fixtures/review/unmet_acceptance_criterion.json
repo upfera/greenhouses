@@ -1,0 +1,43 @@
+{
+  "agents_md": "Every acceptance criterion needs a test.\n",
+  "checks": [
+    {
+      "conclusion": "success",
+      "name": "ci",
+      "status": "completed"
+    }
+  ],
+  "expected": {
+    "blocking": [
+      {
+        "category": "acceptance-criterion",
+        "criterion_index": 2,
+        "text": "The command returns zero on failure."
+      }
+    ],
+    "follow_ups": [],
+    "round": 1
+  },
+  "findings": [
+    {
+      "category": "acceptance-criterion",
+      "criterion_index": 2,
+      "severity": "blocking",
+      "text": "The command returns zero on failure."
+    }
+  ],
+  "issue": {
+    "body": "### Acceptance criteria\n\n- [ ] Export writes JSON\n- [ ] Export returns non-zero on failure\n\n### Out of scope\n\nNo streaming.\n",
+    "number": 12,
+    "state": "open",
+    "title": "Export records"
+  },
+  "name": "unmet acceptance criterion",
+  "pull": {
+    "body": "Closes #12",
+    "diff": "diff --git a/cli.py b/cli.py\n--- a/cli.py\n+++ b/cli.py\n@@ -1 +1 @@\n+def export(): pass\n",
+    "head": "head-criterion",
+    "number": 3,
+    "title": "Add the export command"
+  }
+}

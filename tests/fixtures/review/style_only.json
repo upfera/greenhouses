@@ -1,0 +1,37 @@
+{
+  "agents_md": "Keep changes minimal.\n",
+  "checks": [
+    {
+      "conclusion": "success",
+      "name": "ci",
+      "status": "completed"
+    }
+  ],
+  "expected": {
+    "blocking": [],
+    "follow_ups": [
+      "Consider a more consistent name."
+    ],
+    "round": 1
+  },
+  "findings": [
+    {
+      "severity": "non-blocking",
+      "text": "Consider a more consistent name."
+    }
+  ],
+  "issue": {
+    "body": "### Acceptance criteria\n\n- [ ] The value has a clearer name\n\n### Out of scope\n\nNo behaviour changes.\n",
+    "number": 10,
+    "state": "open",
+    "title": "Give the value a clearer name"
+  },
+  "name": "style-only diff",
+  "pull": {
+    "body": "Closes #10",
+    "diff": "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+value = 1\n",
+    "head": "head-style",
+    "number": 1,
+    "title": "Rename a local variable"
+  }
+}

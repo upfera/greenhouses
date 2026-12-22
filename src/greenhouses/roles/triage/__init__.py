@@ -8,7 +8,6 @@ non-empty comment, and publishes nothing of its own.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Final
 
 from greenhouses.core import (
@@ -18,10 +17,15 @@ from greenhouses.core import (
     RoleContract,
     WorkItem,
 )
+from greenhouses.runtime import (
+    REF_KEY,
+    REVISION_KEY,
+    read_instructions,
+    role_artifact_content,
+    role_request,
+)
 
 ROLE: Final = "triage"
-REF_KEY: Final = "ref"
-REVISION_KEY: Final = "revision"
 COMMENT_KEY: Final = "comment"
 INSTRUCTIONS_FILE: Final = "instructions.txt"
 _ARTIFACT_KEYS: Final = frozenset({REF_KEY, REVISION_KEY, COMMENT_KEY})
@@ -29,7 +33,7 @@ _ARTIFACT_KEYS: Final = frozenset({REF_KEY, REVISION_KEY, COMMENT_KEY})
 
 def instructions() -> str:
     """Return the role's instructions shipped as package data."""
-    return Path(__file__).with_name(INSTRUCTIONS_FILE).read_text(encoding="utf-8")
+    return read_instructions(__file__, INSTRUCTIONS_FILE)
 
 
 class TriageRole(RoleContract):
@@ -42,27 +46,9 @@ class TriageRole(RoleContract):
         return frozenset()
 
     def build_request(self, item: WorkItem) -> ExecutionRequest:
-        snapshot = dict(item.content)
-        snapshot[REF_KEY] = item.reference.id
-        snapshot[REVISION_KEY] = item.revision
-        return ExecutionRequest(
-            snapshot=snapshot,
-            instructions=instructions(),
-            environment={},
-            arguments=(),
-        )
+        return role_request(item, instructions())
 
     def validate(self, item: WorkItem, artifact: ResultArtifact) -> None:
-        content = artifact.content
-        unknown = set(content) - _ARTIFACT_KEYS
-        if unknown:
-            raise ArtifactError(f"the triage artifact has the unknown key {min(unknown)!r}")
-        missing = _ARTIFACT_KEYS - set(content)
-        if missing:
-            raise ArtifactError(f"the triage artifact misses the key {min(missing)!r}")
-        if content[REF_KEY] != item.reference.id:
-            raise ArtifactError("the triage artifact names a different work item")
-        if content[REVISION_KEY] != item.revision:
-            raise ArtifactError("the triage artifact names a different revision")
+        content = role_artifact_content(item, artifact, _ARTIFACT_KEYS, label=ROLE)
         if not content[COMMENT_KEY].strip():
             raise ArtifactError("the triage artifact has an empty comment")

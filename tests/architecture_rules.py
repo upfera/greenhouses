@@ -63,7 +63,7 @@ _ALLOWED: Final[dict[str, frozenset[str]]] = {
     "greenhouses.targets": frozenset({"greenhouses.core"}),
     "greenhouses.fakes": frozenset({"greenhouses.core"}),
 }
-_ROLE_ALLOWED: Final = frozenset({"greenhouses.core"})
+_ROLE_ALLOWED: Final = frozenset({"greenhouses.core", "greenhouses.runtime"})
 _OWNER_ALLOWED: Final = frozenset({"greenhouses.core"})
 _ADAPTER_ALLOWED: Final = frozenset(
     {"greenhouses.core", "greenhouses.adapters.http", "greenhouses.adapters.process"}

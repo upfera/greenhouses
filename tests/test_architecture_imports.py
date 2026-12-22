@@ -136,6 +136,10 @@ _ACCEPTED: Final = {
         "greenhouses/roles/triage/mod.py": "import greenhouses.roles.triage.helper\n",
         "greenhouses/roles/triage/helper.py": "",
     },
+    "role imports shared runtime": {
+        "greenhouses/roles/triage/mod.py": "import greenhouses.runtime\n",
+        "greenhouses/runtime.py": "",
+    },
     "adapter imports http package": {
         "greenhouses/adapters/other.py": "from greenhouses.adapters import http\n",
         "greenhouses/adapters/http/__init__.py": "",

@@ -401,6 +401,17 @@ def triage_artifact_text(ref: str, revision: str, comment: str) -> str:
     return json.dumps(document, sort_keys=True, separators=(",", ":"))
 
 
+def review_artifact_text(ref: str, revision: str, findings: list[dict[str, object]] | str) -> str:
+    """Return a review artifact text carrying the reference, revision and findings."""
+    encoded = findings if isinstance(findings, str) else json.dumps(findings, sort_keys=True)
+    document = {
+        "version": ARTIFACT_VERSION,
+        "summary": "review",
+        "content": {"ref": ref, "revision": revision, "findings": encoded},
+    }
+    return json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+
 class FakeExecutor:
     """A scripted executor keyed by the work-item reference in the snapshot.
 
@@ -435,7 +446,10 @@ class FakeExecutor:
             self._handles[handle] = (ExecutorStatus.FAILED, "")
             return handle
         revision = str(request.snapshot.get("revision", ""))
-        default = triage_artifact_text(ref, revision, f"Triage comment for issue {ref}.")
+        if "review agent" in request.instructions.lower():
+            default = review_artifact_text(ref, revision, [])
+        else:
+            default = triage_artifact_text(ref, revision, f"Triage comment for issue {ref}.")
         output = self._artifacts.get(ref, default)
         self._handles[handle] = (ExecutorStatus.SUCCEEDED, output)
         return handle

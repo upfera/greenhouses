@@ -1,0 +1,37 @@
+{
+  "agents_md": "Do not expand an issue beyond its scope.\n",
+  "checks": [
+    {
+      "conclusion": "success",
+      "name": "ci",
+      "status": "completed"
+    }
+  ],
+  "expected": {
+    "blocking": [],
+    "follow_ups": [
+      "A user interface for the setting is not included."
+    ],
+    "round": 1
+  },
+  "findings": [
+    {
+      "severity": "non-blocking",
+      "text": "A user interface for the setting is not included."
+    }
+  ],
+  "issue": {
+    "body": "### Acceptance criteria\n\n- [ ] The setting can be stored\n\n### Out of scope\n\nAdding a user interface for the setting.\n",
+    "number": 13,
+    "state": "open",
+    "title": "Add a setting"
+  },
+  "name": "finding out of scope",
+  "pull": {
+    "body": "Closes #13",
+    "diff": "diff --git a/settings.py b/settings.py\n--- a/settings.py\n+++ b/settings.py\n@@ -1 +1 @@\n+SETTING = True\n",
+    "head": "head-scope",
+    "number": 4,
+    "title": "Store the new setting"
+  }
+}

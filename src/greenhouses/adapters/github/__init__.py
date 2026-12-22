@@ -244,13 +244,14 @@ class GitHubProvider:
         timeout: float,
         token: str,
         body: Mapping[str, object] | None = None,
+        accept: str = _ACCEPT,
     ) -> HttpResponse:
         response = self._request(
             method,
             url,
             timeout=timeout,
             headers={
-                "Accept": _ACCEPT,
+                "Accept": accept,
                 "Authorization": f"Bearer {token}",
                 "User-Agent": "greenhouses",
                 "X-GitHub-Api-Version": _API_VERSION,
@@ -275,8 +276,11 @@ class GitHubProvider:
         timeout: float,
         token: str,
         body: Mapping[str, object] | None = None,
+        accept: str = _ACCEPT,
     ) -> object:
-        return self._decode(self._send(method, url, timeout=timeout, token=token, body=body))
+        return self._decode(
+            self._send(method, url, timeout=timeout, token=token, body=body, accept=accept)
+        )
 
     def _pages(self, url: str, *, deadline: float, token: str) -> list[object]:
         expected_path = urlsplit(url).path
@@ -449,3 +453,11 @@ class GitHubProvider:
         action = _comment_action(managed[0])
         self._remember_action(item.reference, item.revision, action)
         return action
+
+
+from .review import ReviewProvider as _ReviewProvider  # noqa: E402 - exported after base
+
+ReviewProvider = _ReviewProvider
+GitHubReviewProvider = _ReviewProvider
+PullRequestProvider = _ReviewProvider
+GitHubPullRequestProvider = _ReviewProvider
