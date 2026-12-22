@@ -48,7 +48,8 @@ _CLOSES: Final = re.compile(r"\bcloses?\s+#(\d+)\b", re.IGNORECASE)
 _CRITERION_ITEM: Final = re.compile(r"^(?:[-*]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s+)(?P<text>.+)$")
 _REVIEW_MARKER: Final = re.compile(
     r"(?:^|\n)<!-- greenhouses:review ref=(?P<ref>\S+) "
-    r"revision=(?P<revision>\S+) round=(?P<round>\d+) -->\s*\Z"
+    r"revision=(?P<revision>\S+) round=(?P<round>\d+)"
+    r"(?: blocking=(?P<blocking>[01]))? -->\s*\Z"
 )
 _NOTE_MARKER: Final = re.compile(
     r"(?:^|\n)<!-- greenhouses:review-note ref=(?P<ref>\S+) "
@@ -115,7 +116,7 @@ def _closing_issue(body: str) -> int | None:
 
 
 def _has_blocking(body: str) -> bool:
-    """Count blocking findings only inside their rendered section."""
+    """Fallback for reviews published before the marker carried the flag."""
     lines = _section_lines(body, "blocking findings")
     return any(line.strip().startswith("- **blocking**") for line in lines)
 
@@ -200,10 +201,12 @@ def _format_review(
         lines.extend(f"- **non-blocking**: {finding.text}" for finding in follow_ups)
     else:
         lines.append("None.")
+    blocking_flag = "1" if blocking else "0"
     lines.extend(
         [
             "",
-            f"<!-- greenhouses:review ref={reference} revision={head} round={round_number} -->",
+            f"<!-- greenhouses:review ref={reference} revision={head} "
+            f"round={round_number} blocking={blocking_flag} -->",
         ]
     )
     return "\n".join(lines)
@@ -432,11 +435,12 @@ class ReviewProvider(GitHubProvider):
             marker = _REVIEW_MARKER.search(body)
             if marker is None or marker.group("ref") != reference.id:
                 continue
+            flag = marker.group("blocking")
             records.append(
                 _Review(
                     round=int(marker.group("round")),
                     head=marker.group("revision"),
-                    blocking=_has_blocking(body),
+                    blocking=_has_blocking(body) if flag is None else flag == "1",
                     submitted_at=_timestamp(entry),
                 )
             )
@@ -506,6 +510,12 @@ class ReviewProvider(GitHubProvider):
             body={"event": "COMMENT", "body": body},
         )
 
+    def _recheck_head(
+        self, reference: WorkItemRef, head: str, *, deadline: float, token: str
+    ) -> None:
+        if self._head_of(self._pull_document(reference, deadline=deadline, token=token)) != head:
+            raise StaleError("the pull request head changed before publication")
+
     def _remember(self, reference: WorkItemRef, head: str, action: str) -> None:
         self._review_actions[(reference.id, head)] = action
 
@@ -519,9 +529,7 @@ class ReviewProvider(GitHubProvider):
         if not isinstance(head, str) or not head:
             raise DeniedError("the review work item has no head revision")
         deadline = _deadline(timeout)
-        current_head = self._head_of(self._pull_document(reference, deadline=deadline, token=token))
-        if current_head != head:
-            raise StaleError("the pull request head changed before publication")
+        self._recheck_head(reference, head, deadline=deadline, token=token)
         records, has_note = self._list_reviews(reference, deadline=deadline)
         if any(record.head == head for record in records):
             self._remember(reference, head, "existing")
@@ -548,6 +556,7 @@ class ReviewProvider(GitHubProvider):
             if has_note:
                 action = "suppressed"
             else:
+                self._recheck_head(reference, head, deadline=deadline, token=token)
                 self._submit_review(
                     reference,
                     _format_note(reference.id, head),
@@ -564,6 +573,7 @@ class ReviewProvider(GitHubProvider):
             )
         next_round = max((record.round for record in records), default=0) + 1
         body = _format_review(findings, reference.id, head, next_round)
+        self._recheck_head(reference, head, deadline=deadline, token=token)
         self._submit_review(reference, body, deadline=deadline, token=token)
         self._remember(reference, head, "created")
         return PublicationResult(

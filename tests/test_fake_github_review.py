@@ -152,7 +152,7 @@ def test_fake_reviews_comments_permissions_and_collaborators() -> None:
         },
         "role_name": "read",
     }
-    without_admin = FakeGitHub()
+    without_admin = FakeGitHub(app_permissions={"metadata": "read"})
     denied = without_admin.request(
         "GET",
         "https://api.github.com/repos/owner/repo/collaborators/Other/permission",
@@ -257,12 +257,13 @@ def test_fake_models_collaborator_endpoint_app_permissions() -> None:
     )
     assert _body(unknown)["permission"] == "none"
     documented = FakeGitHub()
-    assert "administration" not in documented.app_permissions
+    assert documented.app_permissions["administration"] == "read"
+    without_admin = FakeGitHub(app_permissions={"metadata": "read"})
     for url in (
         "https://api.github.com/repos/owner/repo/collaborators",
         "https://api.github.com/repos/owner/repo/collaborators/Other/permission",
     ):
-        denied = documented.request("GET", url, timeout=5.0)
+        denied = without_admin.request("GET", url, timeout=5.0)
         assert denied.status == 403
 
 

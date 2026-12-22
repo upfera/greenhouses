@@ -22,6 +22,7 @@ _DEFAULT_APP_PERMISSIONS: Final = {
     "issues": "read",
     "checks": "read",
     "metadata": "read",
+    "administration": "read",
 }
 _REVIEW_STATES: Final = {
     "COMMENT": "COMMENTED",

@@ -344,11 +344,13 @@ permissions:
 - **Issues: read** — read the closing issue and its comments (`/review`).
 - **Checks: read** — read check runs for the head revision.
 - **Metadata: read** — mandatory for every GitHub App installation.
-- **Administration: read** (optional) — read a commenter's effective repository
-  permission for `/review` continuation. A comment's `author_association` is not
-  trusted, because a read-only organization member can comment with `MEMBER`.
-  Without this permission the permission check is refused and the role fails
-  closed: no `/review` grants an extra round.
+- **Administration: read** — read a commenter's effective repository permission
+  for `/review` continuation (`GET /repos/{owner}/{repo}/collaborators/{login}/permission`,
+  which requires this grant). A comment's `author_association` is not trusted,
+  because a read-only organization member can comment with `MEMBER`. If the
+  permission cannot be established the role fails closed and the comment does
+  nothing, so install the App with this permission whenever `/review`
+  continuation is expected to work.
 
 The App's private key (PEM file) is a supervisor credential and never reaches an
 execution. Publication is authored by the App's own bot user, resolved from the
@@ -433,9 +435,11 @@ covers is non-blocking and is listed under Follow-ups.
 One published review is a pull-request review with event `COMMENT`, authored by
 the Reviewer App, listing blocking findings first and Follow-ups second, with the
 hidden marker
-`<!-- greenhouses:review ref=<ref> revision=<head> round=<round> -->`. Blocking
-findings carry their category and severity; Follow-ups carry the non-blocking
-severity. The role never approves, never requests changes through GitHub's review
+`<!-- greenhouses:review ref=<ref> revision=<head> round=<round> blocking=<0|1> -->`.
+Blocking findings carry their category and severity; Follow-ups carry the
+non-blocking severity. The marker records whether the review carried a blocking
+finding from the structured findings, so finding text cannot affect the round
+count. The role never approves, never requests changes through GitHub's review
 state and never edits the pull request.
 
 A round is a published review with at least one blocking finding. After two such
@@ -449,8 +453,9 @@ from `author_association`, which a read-only organization member also holds as
 comment does nothing. The same comment from a user without write permission does
 nothing. A head that was already reviewed is a
 duplicate trigger: the second scan writes nothing and reports the recorded
-outcome. Before publishing, the head is read again; a head that moved ends
-`stale` with nothing written.
+outcome. Before publishing, the head is read again immediately before a review
+or maintainer note is submitted; a head that moved ends `stale` with nothing
+written.
 
 ### Live check
 

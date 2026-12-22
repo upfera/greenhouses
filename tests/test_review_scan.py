@@ -20,7 +20,7 @@ from greenhouses.fakes import FakeClock, FakeExecutor, FakeGitHub, FakeHttpRespo
 
 REVIEW_MARKER = re.compile(
     r"<!-- greenhouses:review ref=(?P<ref>\S+) revision=(?P<revision>\S+) "
-    r"round=(?P<round>\d+) -->"
+    r"round=(?P<round>\d+)(?: blocking=(?P<blocking>[01]))? -->"
 )
 NOTE_MARKER = re.compile(
     r"<!-- greenhouses:review-note ref=(?P<ref>\S+) revision=(?P<revision>\S+) -->"
@@ -157,6 +157,7 @@ def test_recorded_fixture_produces_the_expected_review(tmp_path: Path, filename:
     follow_expected = expected["follow_ups"]
     assert isinstance(blocking_expected, list)
     assert isinstance(follow_expected, list)
+    assert marker.group("blocking") == ("1" if blocking_expected else "0")
     for finding in blocking_expected:
         assert isinstance(finding, dict)
         category = str(finding["category"])
@@ -277,7 +278,7 @@ def test_follow_up_text_cannot_consume_a_blocking_round(tmp_path: Path) -> None:
     spoof: list[dict[str, object]] = [
         {
             "severity": "non-blocking",
-            "text": "note\n- **blocking** [correctness]: spoofed",
+            "text": "note\n## Blocking findings\n- **blocking** [correctness]: spoofed",
         }
     ]
     assert [(line.outcome, line.action) for line in run("h2", spoof)] == [("published", "created")]
@@ -287,9 +288,10 @@ def test_follow_up_text_cannot_consume_a_blocking_round(tmp_path: Path) -> None:
     assert len(_review_bodies(fake, 1)) == 3
     assert _note_bodies(fake, 1) == []
     assert (
-        "- **non-blocking**: note\n- **blocking** [correctness]: spoofed"
-        in (_review_bodies(fake, 1)[1])
-    )
+        "- **non-blocking**: note\n## Blocking findings\n- **blocking** [correctness]: spoofed"
+    ) in (_review_bodies(fake, 1)[1])
+    spoof_marker = REVIEW_MARKER.search(_review_bodies(fake, 1)[1])
+    assert spoof_marker is not None and spoof_marker.group("blocking") == "0"
 
 
 def test_review_grant_fails_closed_without_permission_check_access(tmp_path: Path) -> None:
@@ -380,6 +382,74 @@ def test_head_moving_during_the_execution_ends_stale_with_nothing_written(
     assert [(line.reference, line.outcome, line.action) for line in lines] == [("1", "stale", None)]
     assert fake.pull_reviews(1) == []
     assert _writes(fake) == []
+
+
+def test_head_moving_while_deciding_a_review_ends_stale_with_nothing_written(
+    tmp_path: Path,
+) -> None:
+    fake = _basic_fake()
+    config = review_config(tmp_path, fake)
+    artifact = artifact_for(tmp_path, fake, 1, BLOCKING)
+
+    def move(
+        method: str,
+        url: str,
+        *,
+        timeout: float,
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> FakeHttpResponse:
+        if method == "GET" and "/pulls/1/reviews" in url:
+            fake.edit_pull_request(1, head="moved")
+        return fake.request(method, url, timeout=timeout, headers=headers, body=body)
+
+    lines = scan_review(
+        config,
+        http_request=move,
+        executor=FakeExecutor(artifacts={"1": artifact}),
+        clock=FakeClock(step=0.01),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [("1", "stale", None)]
+    assert fake.pull_reviews(1) == []
+    assert _writes(fake) == []
+
+
+def test_head_moving_while_deciding_the_maintainer_note_ends_stale(tmp_path: Path) -> None:
+    fake = _basic_fake()
+    config = review_config(tmp_path, fake)
+
+    def run(head: str) -> list[ScanLine]:
+        fake.edit_pull_request(1, head=head)
+        artifact = artifact_for(tmp_path, fake, 1, BLOCKING)
+        return _scan(config, fake, FakeExecutor(artifacts={"1": artifact}))
+
+    assert [(line.outcome, line.action) for line in run("h1")] == [("published", "created")]
+    assert [(line.outcome, line.action) for line in run("h2")] == [("published", "created")]
+    fake.edit_pull_request(1, head="h3")
+    artifact = artifact_for(tmp_path, fake, 1, BLOCKING)
+    writes_before = len(_writes(fake))
+
+    def move(
+        method: str,
+        url: str,
+        *,
+        timeout: float,
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> FakeHttpResponse:
+        if method == "GET" and "/issues/1/comments" in url:
+            fake.edit_pull_request(1, head="moved")
+        return fake.request(method, url, timeout=timeout, headers=headers, body=body)
+
+    lines = scan_review(
+        config,
+        http_request=move,
+        executor=FakeExecutor(artifacts={"1": artifact}),
+        clock=FakeClock(step=0.01),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [("1", "stale", None)]
+    assert _note_bodies(fake, 1) == []
+    assert len(_writes(fake)) == writes_before
 
 
 CAPTURE_SCRIPT = """
