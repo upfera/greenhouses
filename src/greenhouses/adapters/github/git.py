@@ -32,6 +32,7 @@ class CommitSpec:
     patch: str
     revision: str
     issue: str
+    base: str = "HEAD"
 
 
 class GitError(Exception):
@@ -191,8 +192,49 @@ class GitWorkspace:
         target = f"refs/remotes/origin/{branch}" if remote else "HEAD"
         self._git(["checkout", "-B", branch, target], cwd=repository, deadline=deadline)
 
+    def _overlay_patch(self, repository: Path, *, base: str, deadline: float) -> None:
+        """Stage the patch's result over the branch while keeping its other paths."""
+        new_tree = self._git(["write-tree"], cwd=repository, deadline=deadline).stdout.strip()
+        self._git(["read-tree", "--reset", "-u", "HEAD"], cwd=repository, deadline=deadline)
+        changed = self._git(
+            ["diff-tree", "-r", "--no-renames", "--name-status", "-z", base, new_tree],
+            cwd=repository,
+            deadline=deadline,
+        ).stdout
+        entries = changed.split("\0")
+        for status, path in zip(entries[0::2], entries[1::2], strict=False):
+            literal = f":(literal){path}"
+            if status == "D":
+                self._git(
+                    ["rm", "-f", "--ignore-unmatch", "--", literal],
+                    cwd=repository,
+                    deadline=deadline,
+                )
+            else:
+                self._git(
+                    [
+                        "restore",
+                        "--source",
+                        new_tree,
+                        "--staged",
+                        "--worktree",
+                        "--",
+                        literal,
+                    ],
+                    cwd=repository,
+                    deadline=deadline,
+                )
+
     def apply_and_commit(self, repository: Path, *, spec: CommitSpec, deadline: float) -> None:
-        """Check and apply ``spec.patch`` on its branch, then commit it as the App."""
+        """Check and apply ``spec.patch`` against its base, then commit it as the App.
+
+        The execution patch is always generated against the default branch, so
+        the working tree is reset to ``spec.base`` before applying it. Its
+        resulting paths are then staged over the issue branch head, so a newer
+        revision overwrites paths an earlier revision committed while other
+        branch paths stay in place.
+        """
+        self._git(["read-tree", "--reset", "-u", spec.base], cwd=repository, deadline=deadline)
         checked = self._git(
             ["apply", "--check", "-"],
             cwd=repository,
@@ -209,6 +251,7 @@ class GitWorkspace:
             input_text=spec.patch,
         )
         self._git(["add", "-A"], cwd=repository, deadline=deadline)
+        self._overlay_patch(repository, base=spec.base, deadline=deadline)
         staged = self._git(
             ["diff", "--cached", "--quiet"],
             cwd=repository,

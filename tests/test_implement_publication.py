@@ -364,3 +364,61 @@ def test_pull_listing_ignores_unrelated_entries(
     )
     found = provider._pull_for_branch("greenhouses/issue-1", deadline=time.monotonic() + 5)
     assert found is not None and found[1] == 3
+
+
+def _new_file_section(path: str, content: str) -> str:
+    lines = content.splitlines()
+    body = "".join(f"+{line}\n" for line in lines)
+    return (
+        f"diff --git a/{path} b/{path}\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        f"+++ b/{path}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n"
+        f"{body}"
+    )
+
+
+def _deletion_section(path: str, content: str) -> str:
+    lines = content.splitlines()
+    body = "".join(f"-{line}\n" for line in lines)
+    return (
+        f"diff --git a/{path} b/{path}\n"
+        "deleted file mode 100644\n"
+        f"--- a/{path}\n"
+        "+++ /dev/null\n"
+        f"@@ -1,{len(lines)} +0,0 @@\n"
+        f"{body}"
+    )
+
+
+def test_newer_revision_overcomes_overlapping_changes(tmp_path: Path) -> None:
+    fake, origin = _approved(tmp_path)
+    provider = make_provider(tmp_path, fake, origin)
+    item = provider.read(WorkItemRef("1"))
+    first = publication(
+        item,
+        provider,
+        patch=(patch_for("one.txt", "one\n") + _new_file_section("kept.txt", "kept\n")),
+    )
+    assert provider.publish(first, timeout=20.0).result == "created"
+    fake.edit_issue(1, body="Do it better.")
+    new_revision = issue_revision(title="Issue", body="Do it better.")
+    approve(fake, 1, new_revision, author="maintainer", permission="admin")
+    updated_item = provider.read(WorkItemRef("1"))
+    second = publication(
+        updated_item,
+        provider,
+        fence=2,
+        title="fix: update the overlap",
+        patch=patch_for("one.txt", "two\n") + _deletion_section("README.md", "base\n"),
+    )
+    assert provider.publish(second, timeout=20.0).result == "updated"
+    assert len(fake.pulls) == 1
+    assert _commit_count(origin, "greenhouses/issue-1") == 3
+    assert git(["show", "refs/heads/greenhouses/issue-1:one.txt"], cwd=origin) == "two\n"
+    assert git(["show", "refs/heads/greenhouses/issue-1:kept.txt"], cwd=origin) == "kept\n"
+    tree = git(
+        ["ls-tree", "-r", "--name-only", "refs/heads/greenhouses/issue-1"], cwd=origin
+    ).splitlines()
+    assert "README.md" not in tree and "one.txt" in tree

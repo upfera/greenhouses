@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from greenhouses.core import is_format_patch, patch_paths, touches_prefix, valid_title
+from greenhouses.core.pull_requests import _decode_quoted, _diff_paths, _line_path
 
 
 @pytest.mark.parametrize(
@@ -71,3 +72,82 @@ def test_touches_prefix_matches_exact_and_children_only() -> None:
     assert touches_prefix(child, ".github")
     assert not touches_prefix(sibling, ".github")
     assert not touches_prefix("From abc\n\nno diff\n", ".github")
+
+
+def test_quoted_paths_are_decoded_and_checked() -> None:
+    patch = (
+        "From abc\n\n"
+        'diff --git "a/.github/workflows/\\303\\274.yml" '
+        '"b/.github/workflows/\\303\\274.yml"\n'
+        "--- /dev/null\n"
+        '+++ "b/.github/workflows/\\303\\274.yml"\n'
+        "@@ -0,0 +1 @@\n"
+        "+x\n"
+    )
+    assert touches_prefix(patch, ".github")
+    assert ".github/workflows/ü.yml" in patch_paths(patch)
+
+
+def test_escaped_characters_are_decoded_in_quoted_paths() -> None:
+    decoded = _decode_quoted(r'"a/\303\251\t\"x\\\n"', 0)
+    assert decoded is not None
+    assert decoded[0] == 'a/é\t"x\\\n'
+    assert _decode_quoted('"unterminated', 0) is None
+    assert _decode_quoted(r'"bad\z"', 0) is None
+    assert _decode_quoted(r'"short\77"', 0) is None
+    assert _decode_quoted(r'"too\777"', 0) is None
+    assert _line_path("plain path.txt") == "plain path.txt"
+    assert _line_path("") is None
+    assert _line_path('"quoted" trailing') is None
+    assert _line_path('"a/x"') == "a/x"
+
+
+def test_unquoted_paths_with_spaces_are_checked() -> None:
+    patch = (
+        "From abc\n\n"
+        "diff --git a/.github/my file.yml b/.github/my file.yml\n"
+        "--- a/.github/my file.yml\n"
+        "+++ b/.github/my file.yml\n"
+        "@@ -1 +1 @@\n"
+        "-old\n"
+        "+new\n"
+    )
+    assert touches_prefix(patch, ".github")
+    assert ".github/my file.yml" in patch_paths(patch)
+    quoted_tail = 'From abc\n\ndiff --git a/plain "b/.github/x"\n'
+    assert touches_prefix(quoted_tail, ".github")
+    assert _diff_paths('a/one "c/other"') is None
+    assert _diff_paths('a/one "b/unterminated') is None
+    assert _diff_paths("a/ b/x") is None
+
+
+def test_unparseable_headers_are_treated_as_protected() -> None:
+    bad_diff = 'From abc\n\ndiff --git "b/x" "b/y"\n'
+    assert touches_prefix(bad_diff, ".github")
+    assert patch_paths(bad_diff) == ()
+    assert touches_prefix('From abc\n\ndiff --git "a/x" "b/y\n', ".github")
+    assert touches_prefix('From abc\n\ndiff --git "a/x"b/y\n', ".github")
+    assert touches_prefix("From abc\n\ndiff --git b/x b/y\n", ".github")
+    assert touches_prefix('From abc\n\ndiff --git "a/x" c/y\n', ".github")
+    assert touches_prefix('From abc\n\ndiff --git "a/.github/x" "b/.github/x"\n', ".github")
+    assert not touches_prefix('From abc\n\ndiff --git "a/x" "b/y"\n', ".github")
+    assert touches_prefix("From abc\n\n--- \n+++ \nrename from \n", ".github")
+    assert not touches_prefix("From abc\n\n--- a/x\n+++ b/y\nrename from z\n", ".github")
+    assert touches_prefix('From abc\n\ndiff --git a/x b/y\n--- "bad\n', ".github")
+    assert touches_prefix('From abc\n\ndiff --git a/x b/y\nrename from "bad\n', ".github")
+    assert touches_prefix('From abc\n\ndiff --git a/x b/y\n+++ "bad\n', ".github")
+
+
+def test_hunk_lines_are_not_read_as_file_headers() -> None:
+    patch = (
+        "From abc\n\n"
+        "diff --git a/x b/x\n"
+        "--- a/x\n"
+        "+++ b/x\n"
+        "@@ -1 +1 @@\n"
+        "--- a/.github/workflows/ci.yml\n"
+        "+++ b/.github/workflows/ci.yml\n"
+        "diff --git a/y b/y\n"
+    )
+    assert patch_paths(patch) == ("x", "y")
+    assert not touches_prefix(patch, ".github")

@@ -299,6 +299,7 @@ class ImplementProvider(GitHubProvider):
                     patch=patch,
                     revision=revision,
                     issue=issue,
+                    base=default,
                 ),
                 deadline=deadline,
             )

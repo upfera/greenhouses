@@ -111,6 +111,19 @@ def test_push_refuses_unsafe_branch_names(tmp_path: Path, branch: str) -> None:
         )
 
 
+def _apply_results(last: CommandResult) -> list[CommandResult | Exception]:
+    return [
+        _ok(),
+        _ok(),
+        _ok(),
+        _ok(),
+        _ok("tree\n"),
+        _ok(),
+        _ok(""),
+        last,
+    ]
+
+
 def test_apply_and_commit_rejects_empty_and_unreadable_staged_state(tmp_path: Path) -> None:
     spec = CommitSpec(
         branch="greenhouses/issue-1",
@@ -119,9 +132,9 @@ def test_apply_and_commit_rejects_empty_and_unreadable_staged_state(tmp_path: Pa
         revision="rev",
         issue="1",
     )
-    empty = _workspace(Scripted([_ok(), _ok(), _ok(), _ok("", "", 0)]))
+    empty = _workspace(Scripted(_apply_results(_ok("", "", 0))))
     with pytest.raises(ArtifactError, match="changes nothing"):
         empty.apply_and_commit(tmp_path, spec=spec, deadline=time.monotonic() + 5)
-    broken = _workspace(Scripted([_ok(), _ok(), _ok(), _ok("", "", 2)]))
+    broken = _workspace(Scripted(_apply_results(_ok("", "", 2))))
     with pytest.raises(GitError, match="inspect the staged"):
         broken.apply_and_commit(tmp_path, spec=spec, deadline=time.monotonic() + 5)
