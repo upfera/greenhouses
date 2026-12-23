@@ -507,7 +507,10 @@ def scan_implement(  # noqa: PLR0913 - composition mirrors the other scan comman
     role = ImplementRole(workspace=provider.workspace_path)
     lines: list[ScanLine] = []
     for item in provider.list_open_issues():
-        trigger = retryable_scan_trigger(item, store, provider.approval_occurrence)
+        retry = retryable_scan_trigger(item, store, provider.approval_occurrence)
+        if retry.trigger is None:
+            lines.append(ScanLine(item.reference.id, "exhausted", retry.detail))
+            continue
         ports = Ports(
             source=provider,
             role=role,
@@ -518,17 +521,20 @@ def scan_implement(  # noqa: PLR0913 - composition mirrors the other scan comman
             clock=resolved_clock,
             leases=store,
         )
-        finalization = run(trigger, ports, budget, config=run_config, redactor=redactor)
-        if finalization is None:  # pragma: no cover - an unfinished duplicate is not final
-            lines.append(ScanLine(item.reference.id, Outcome.FAILED.value))
-            continue
-        action: str | None = None
-        if finalization.outcome is Outcome.PUBLISHED:
-            try:
-                action = provider.implement_action(item)
-            except Exception:  # noqa: BLE001 - outcome reporting must not abort the scan
-                action = "existing"
-        lines.append(ScanLine(item.reference.id, finalization.outcome.value, action))
+        try:
+            finalization = run(retry.trigger, ports, budget, config=run_config, redactor=redactor)
+            if finalization is None:  # pragma: no cover - an unfinished duplicate is not final
+                lines.append(ScanLine(item.reference.id, Outcome.FAILED.value))
+                continue
+            action: str | None = None
+            if finalization.outcome is Outcome.PUBLISHED:
+                try:
+                    action = provider.implement_action(item)
+                except Exception:  # noqa: BLE001 - outcome reporting must not abort the scan
+                    action = "existing"
+            lines.append(ScanLine(item.reference.id, finalization.outcome.value, action))
+        finally:
+            provider.release_workspace(item.reference)
     return lines
 
 
@@ -591,4 +597,4 @@ def main(argv: Sequence[str]) -> int:
         return 2
     for line in lines:
         print(line.render())
-    return 1 if any(line.outcome == Outcome.FAILED.value for line in lines) else 0
+    return 1 if any(line.outcome in {Outcome.FAILED.value, "exhausted"} for line in lines) else 0

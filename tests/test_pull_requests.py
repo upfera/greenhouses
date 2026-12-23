@@ -151,3 +151,82 @@ def test_hunk_lines_are_not_read_as_file_headers() -> None:
     )
     assert patch_paths(patch) == ("x", "y")
     assert not touches_prefix(patch, ".github")
+
+
+def test_traditional_diff_section_after_hunk_is_checked() -> None:
+    patch = (
+        "From abc\n\n"
+        "diff --git a/a.txt b/a.txt\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/a.txt\n"
+        "@@ -0,0 +1 @@\n"
+        "+hello\n"
+        "--- a/.github/workflows/ci.yml\n"
+        "+++ b/.github/workflows/ci.yml\n"
+        "@@ -0,0 +1 @@\n"
+        "+x\n"
+    )
+    assert touches_prefix(patch, ".github")
+    assert ".github/workflows/ci.yml" in patch_paths(patch)
+
+
+def test_truncated_or_malformed_hunks_are_treated_as_protected() -> None:
+    truncated = (
+        "From abc\n\n"
+        "diff --git a/a.txt b/a.txt\n"
+        "--- a/a.txt\n"
+        "+++ b/a.txt\n"
+        "@@ -1,3 +1,3 @@\n"
+        "-only one line\n"
+        "--- a/.github/workflows/ci.yml\n"
+        "+++ b/.github/workflows/ci.yml\n"
+    )
+    assert touches_prefix(truncated, ".github")
+    malformed = "From abc\n\ndiff --git a/a.txt b/a.txt\n@@ not a hunk\n"
+    assert touches_prefix(malformed, ".github")
+    broken_diff = (
+        "From abc\n\ndiff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+        "diff --git a/b.txt b/b.txt\n"
+    )
+    assert not touches_prefix(broken_diff, ".github")
+
+
+def test_hunk_body_counts_cover_context_no_newline_and_trailing_headers() -> None:
+    context_patch = (
+        "From abc\n\n"
+        "diff --git a/a.txt b/a.txt\n"
+        "--- a/a.txt\n"
+        "+++ b/a.txt\n"
+        "@@ -1,3 +1,3 @@\n"
+        " context\n"
+        "-removed\n"
+        "+added\n"
+        "\\ No newline at end of file\n"
+        " \n"
+        "--- a/.github/workflows/ci.yml\n"
+        "+++ b/.github/workflows/ci.yml\n"
+        "@@ -0,0 +1 @@\n"
+        "+x\n"
+    )
+    assert touches_prefix(context_patch, ".github")
+    empty_context = "From abc\n\ndiff --git a/a.txt b/a.txt\n@@ -1,2 +1,2 @@\n first\n\n"
+    assert patch_paths(empty_context) == ("a.txt",)
+    assert not touches_prefix(empty_context, ".github")
+
+
+def test_truncated_hunks_and_unrecognised_hunk_lines_are_protected() -> None:
+    hunk_before_diff = (
+        "From abc\n\n"
+        "diff --git a/a.txt b/a.txt\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-old\n"
+        "diff --git a/b.txt b/b.txt\n"
+    )
+    assert touches_prefix(hunk_before_diff, ".github")
+    hunk_before_header = (
+        "From abc\n\ndiff --git a/a.txt b/a.txt\n@@ -1,2 +1,2 @@\n@@ -5 +5 @@\n-old\n+new\n"
+    )
+    assert touches_prefix(hunk_before_header, ".github")
+    bad_hunk_line = "From abc\n\ndiff --git a/a.txt b/a.txt\n@@ -1,2 +1,2 @@\n?not a hunk line\n"
+    assert touches_prefix(bad_hunk_line, ".github")

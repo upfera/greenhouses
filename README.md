@@ -517,9 +517,9 @@ permissions:
 
 The App's private key (PEM file) is a supervisor credential and never reaches an
 execution. The installation token is passed only through the environment of the
-supervisor's clone and push commands; the clone handed to the execution has a
-clean remote URL, no credential helper and no token in `.git/config` or its
-environment.
+supervisor's clone and push commands, as a Basic `x-access-token` authorization
+header; the clone handed to the execution has a clean remote URL, no credential
+helper and no token in `.git/config` or its environment.
 
 ### Configuration
 
@@ -559,12 +559,16 @@ issue 1: published created
 issue 2: published updated
 issue 3: denied
 issue 4: failed
+issue 5: exhausted ArtifactError
 ```
 
-The exit code is non-zero when any issue ended `failed`. A repeat scan for the
-same approved revision reports `existing` and writes nothing. An approval for a
-newer issue revision adds commits to the existing branch and updates the same
-pull request rather than opening a second one.
+The exit code is non-zero when any issue ended `failed` or `exhausted`. A repeat
+scan for the same approved revision reports `existing` and writes nothing. An
+approval for a newer issue revision adds a commit to the existing branch and
+updates the same pull request rather than opening a second one. Retries for one
+item revision are capped at three attempts; once the cap is reached no further
+execution starts and the item is reported as `exhausted` with the last failure
+type.
 
 ### Implement artifact
 
@@ -608,10 +612,17 @@ HMAC over its tree, parent, title, revision, issue and branch, keyed with the Ap
 private key that never leaves the supervisor. Author name and email are
 forgeable by anyone who can push, so a branch carrying a commit by another author
 or without a valid App attestation ends the run `denied`. A newer revision
-reconciles file and directory path changes over the existing branch instead of
-failing on an ancestor/descendant collision. A failed run is retried on a
-subsequent scan for the same approved revision: a run that failed after pushing
-leaves the branch, and the retry reuses it without a second commit.
+replaces the branch's changes with the new patch applied to the current default
+branch and delivers that tree as a new commit on top of the existing branch head
+without force-pushing, so files from a superseded implementation are dropped and
+any movement of the default branch is included. A closed or merged pull request
+for the issue is never updated: the run ends `denied` before pushing or patching
+anything. A failed run is retried on a subsequent scan for the same approved
+revision up to the attempt cap: a run that failed after pushing leaves the
+branch, and the retry reuses it without a second commit. The execution clone is
+removed when the run ends, whether it succeeded, failed or timed out, and a
+temporary workspace root created when no `workspace_dir` is configured is
+removed once empty.
 
 The pull request body contains the execution's report and links the issue with
 `Closes #<number>`, followed by the hidden marker

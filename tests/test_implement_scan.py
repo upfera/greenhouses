@@ -19,6 +19,7 @@ from triage_support import issue_revision, make_config, private_key_text, write_
 
 from greenhouses.adapters.process import run_command
 from greenhouses.cli import ImplementConfig, ScanLine, scan_implement
+from greenhouses.core import ExecutionRequest, ExecutorStatus
 from greenhouses.fakes import (
     FakeClock,
     FakeExecutor,
@@ -334,11 +335,19 @@ CAPTURE_SCRIPT = """
 import json
 import os
 import sys
+from pathlib import Path
 
 raw = sys.stdin.read()
 request = json.loads(raw)
 snapshot = request["snapshot"]
 ref = snapshot["ref"]
+workspace = Path(snapshot["workspace"])
+workspace_config = (workspace / ".git" / "config").read_text(encoding="utf-8")
+workspace_files = {
+    str(path.relative_to(workspace)): path.read_bytes().decode("utf-8", errors="ignore")
+    for path in workspace.rglob("*")
+    if path.is_file()
+}
 patch = (
     "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\\n"
     "From: Greenhouses <greenhouses@example.com>\\n"
@@ -364,7 +373,16 @@ artifact = {
     },
 }
 with open(os.environ["CAPTURE_PATH"], "w", encoding="utf-8") as handle:
-    json.dump({"argv": sys.argv, "env": dict(os.environ), "stdin": raw}, handle)
+    json.dump(
+        {
+            "argv": sys.argv,
+            "env": dict(os.environ),
+            "stdin": raw,
+            "workspace_config": workspace_config,
+            "workspace_files": workspace_files,
+        },
+        handle,
+    )
 print(json.dumps(artifact))
 """
 
@@ -420,11 +438,111 @@ def test_scan_execution_clone_environment_and_arguments_have_no_credentials(
     request = json.loads(captured["stdin"])
     workspace = Path(request["snapshot"]["workspace"])
     assert workspace.parent == tmp_path / "ws"
-    workspace_blob = workspace.joinpath(".git", "config").read_text(encoding="utf-8")
+    workspace_blob = captured["workspace_config"]
     assert fake.token not in workspace_blob
     assert str(key_path) not in workspace_blob
-    for path in workspace.rglob("*"):
-        if path.is_file():
-            text = path.read_bytes().decode("utf-8", errors="ignore")
-            assert fake.token not in text and private_key_text() not in text
+    for text in captured["workspace_files"].values():
+        assert fake.token not in text and private_key_text() not in text
+    assert not workspace.exists()
     assert request["grants"] == {}
+
+
+def test_scan_implement_caps_attempts_and_reports_exhausted(tmp_path: Path) -> None:
+    fake, revision = _issue_fake()
+    approve(fake, 1, revision)
+    origin = make_remote(tmp_path)
+    config = make_config(tmp_path, fake)
+    workspace = tmp_path / "ws"
+    bad_patch = patch_for(".github/workflows/ci.yml", "x\n")
+    artifact_text = implement_artifact_text("1", revision, title="feat: valid", patch=bad_patch)
+    executor = FakeExecutor(artifacts={"1": artifact_text})
+    for _ in range(3):
+        lines = scan_implement(
+            config,
+            http_request=fake.request,
+            executor=executor,
+            clock=FakeClock(step=0.01),
+            workspace_root=workspace,
+            remote_url=str(origin),
+        )
+        assert [(line.reference, line.outcome, line.action) for line in lines] == [
+            ("1", "failed", None)
+        ]
+    assert len(executor.requests) == 3
+    writes = len(_api_writes(fake))
+    extra = FakeExecutor(artifacts={"1": artifact_text})
+    lines = scan_implement(
+        config,
+        http_request=fake.request,
+        executor=extra,
+        clock=FakeClock(step=0.01),
+        workspace_root=workspace,
+        remote_url=str(origin),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "exhausted", "ArtifactError")
+    ]
+    assert extra.requests == []
+    assert len(_api_writes(fake)) == writes
+
+
+def test_scan_implement_failure_removes_the_execution_clone(tmp_path: Path) -> None:
+    fake, revision = _issue_fake()
+    approve(fake, 1, revision)
+    origin = make_remote(tmp_path)
+    config = make_config(tmp_path, fake)
+    seen: list[Path] = []
+    executor = FakeExecutor(
+        failures={"1"},
+        on_start=lambda request: seen.append(Path(request.snapshot["workspace"])),
+    )
+    lines = _scan(config, fake, origin, executor, workspace_root=tmp_path / "ws")
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "failed", None)
+    ]
+    assert len(seen) == 1
+    assert not seen[0].exists()
+
+
+class _RunningExecutor:
+    """An executor whose execution never finishes, to exercise the budget timeout."""
+
+    def __init__(self) -> None:
+        self.seen: list[Path] = []
+
+    def capabilities(self) -> frozenset[str]:
+        return frozenset()
+
+    def start(self, request: ExecutionRequest) -> str:
+        self.seen.append(Path(str(request.snapshot["workspace"])))
+        return "handle"
+
+    def poll(self, handle: str) -> ExecutorStatus:
+        return ExecutorStatus.RUNNING
+
+    def result(self, handle: str) -> str:
+        raise AssertionError("a timed-out execution has no result")
+
+    def stop(self, handle: str) -> None:
+        return None
+
+
+def test_scan_implement_timeout_removes_the_execution_clone(tmp_path: Path) -> None:
+    fake, revision = _issue_fake()
+    approve(fake, 1, revision)
+    origin = make_remote(tmp_path)
+    config = replace(make_config(tmp_path, fake), executor_timeout_seconds=0.0)
+    executor = _RunningExecutor()
+    lines = scan_implement(
+        config,
+        http_request=fake.request,
+        executor=executor,
+        clock=FakeClock(step=0.5),
+        workspace_root=tmp_path / "ws",
+        remote_url=str(origin),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "failed", None)
+    ]
+    assert len(executor.seen) == 1
+    assert not executor.seen[0].exists()

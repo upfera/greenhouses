@@ -418,11 +418,10 @@ def test_newer_revision_overcomes_overlapping_changes(tmp_path: Path) -> None:
     assert len(fake.pulls) == 1
     assert _commit_count(origin, "greenhouses/issue-1") == 3
     assert git(["show", "refs/heads/greenhouses/issue-1:one.txt"], cwd=origin) == "two\n"
-    assert git(["show", "refs/heads/greenhouses/issue-1:kept.txt"], cwd=origin) == "kept\n"
     tree = git(
         ["ls-tree", "-r", "--name-only", "refs/heads/greenhouses/issue-1"], cwd=origin
     ).splitlines()
-    assert "README.md" not in tree and "one.txt" in tree
+    assert tree == ["one.txt"]
 
 
 @pytest.mark.parametrize(
@@ -498,4 +497,4 @@ def test_newer_revision_tolerates_deleting_a_path_the_branch_lacks(tmp_path: Pat
     tree = git(
         ["ls-tree", "-r", "--name-only", "refs/heads/greenhouses/issue-1"], cwd=origin
     ).splitlines()
-    assert sorted(tree) == ["one.txt", "two.txt"]
+    assert tree == ["two.txt"]

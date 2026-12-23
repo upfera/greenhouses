@@ -12,8 +12,10 @@ branch.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import shutil
 import tempfile
 import time
 from collections.abc import Mapping
@@ -91,6 +93,14 @@ def _pr_body(body: str, reference: str, revision: str, fence: int) -> str:
     return f"{text}\n\n{_marker_text(reference, revision, fence)}"
 
 
+def _require_open_pull(document: Mapping[str, object]) -> None:
+    """Deny updating a closed or merged pull request; one issue has one open pull."""
+    if document.get("merged") is True:
+        raise DeniedError("the issue's pull request is already merged")
+    if document.get("state") != "open":
+        raise DeniedError("the issue's pull request is closed")
+
+
 class ImplementProvider(GitHubProvider):
     """Reads approved issues, prepares a clean clone and publishes one pull request."""
 
@@ -120,6 +130,7 @@ class ImplementProvider(GitHubProvider):
         self._trusted_origin = f"https://github.com/{repository}.git"
         self._remote_url = self._trusted_origin if remote_url is None else remote_url
         self._workspace_root = None if workspace_root is None else Path(workspace_root)
+        self._owns_workspace_root = False
         self._workspaces: dict[str, Path] = {}
         self._git_runner = git_runner
         self._git_timeout = git_timeout
@@ -145,6 +156,7 @@ class ImplementProvider(GitHubProvider):
     def _root(self) -> Path:
         if self._workspace_root is None:
             self._workspace_root = Path(tempfile.mkdtemp(prefix="greenhouses-workspace-"))
+            self._owns_workspace_root = True
         else:
             self._workspace_root.mkdir(parents=True, exist_ok=True)
         return self._workspace_root
@@ -253,6 +265,24 @@ class ImplementProvider(GitHubProvider):
         path = self.prepare_workspace(reference)
         self._workspaces[reference.id] = path
         return str(path)
+
+    def release_workspace(self, reference: WorkItemRef) -> None:
+        """Remove the execution clone for ``reference`` and drop it from the cache."""
+        cached = self._workspaces.pop(reference.id, None)
+        paths: set[Path] = set()
+        if cached is not None:
+            paths.add(Path(cached))
+        if self._workspace_root is not None:
+            paths.add(self._workspace_root / f"issue-{reference.id}")
+        for path in paths:
+            shutil.rmtree(path, ignore_errors=True)
+        root = self._workspace_root
+        if self._owns_workspace_root and root is not None:
+            with contextlib.suppress(OSError):
+                root.rmdir()
+            if not root.exists():
+                self._workspace_root = None
+                self._owns_workspace_root = False
 
     def _pull_for_branch(
         self, branch: str, *, deadline: float
@@ -394,6 +424,7 @@ class ImplementProvider(GitHubProvider):
         existing = self._pull_for_branch(branch, deadline=deadline)
         if existing is not None:
             document, number = existing
+            _require_open_pull(document)
             raw_body = document.get("body")
             marker = _parse_marker(raw_body if isinstance(raw_body, str) else "")
             if marker is not None and marker[0] == reference.id and marker[1] == revision:

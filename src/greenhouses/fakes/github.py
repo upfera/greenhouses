@@ -143,6 +143,7 @@ class FakeGitHub:
         diff: str = "",
         branch: str | None = None,
         base: str | None = None,
+        merged: bool = False,
     ) -> None:
         self.add_issue(number, title=title, body=body, state=state, pull_request=True)
         pull = self.pulls[number]
@@ -151,6 +152,8 @@ class FakeGitHub:
         pull["state"] = state
         pull["head"] = f"head-{number}" if head is None else head
         pull["diff"] = diff
+        if merged:
+            pull["merged"] = True
         if branch is not None or base is not None:
             self.pull_refs[number] = {
                 "head": branch or f"head-{number}",
@@ -534,12 +537,9 @@ class FakeGitHub:
         if refs is not None:
             head["ref"] = refs["head"]
             base["ref"] = refs["base"]
-        return {
-            "number": number,
-            **{key: pull[key] for key in ("title", "state", "body")},
-            "head": head,
-            "base": base,
-        }
+        document = {key: pull[key] for key in ("title", "state", "body")}
+        document.update(number=number, merged=bool(pull.get("merged")), head=head, base=base)
+        return document
 
     def _create_pull_request(self, document: object) -> FakeHttpResponse:
         values = document if isinstance(document, Mapping) else {}

@@ -25,12 +25,21 @@ def git(arguments: Sequence[str], *, cwd: Path | None = None) -> str:
     return result.stdout
 
 
-def make_remote(tmp_path: Path, *, branch: str = "main") -> Path:
+def make_remote(
+    tmp_path: Path,
+    *,
+    branch: str = "main",
+    files: Mapping[str, str] | None = None,
+) -> Path:
     origin = tmp_path / "origin.git"
     git(["init", "--bare", f"--initial-branch={branch}", str(origin)])
     seed = tmp_path / "seed"
     git(["init", f"--initial-branch={branch}", str(seed)])
     (seed / "README.md").write_text("base\n", encoding="utf-8")
+    for path, content in (files or {}).items():
+        target = seed / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
     identity = ["-c", "user.name=Setup", "-c", "user.email=setup@example.com"]
     git([*identity, "add", "."], cwd=seed)
     git([*identity, "commit", "-m", "initial"], cwd=seed)

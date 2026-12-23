@@ -31,6 +31,7 @@ _ESCAPES: Final = {
 _OCTAL: Final = frozenset("01234567")
 _FILE_HEADERS: Final = (("--- ", "a/"), ("+++ ", "b/"))
 _NAME_HEADERS: Final = ("rename from ", "rename to ", "copy from ", "copy to ")
+_HUNK: Final = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 
 def valid_title(title: str) -> bool:
@@ -131,23 +132,70 @@ def _parse_header_line(line: str, paths: set[str]) -> bool:
     return True
 
 
+def _hunk_remaining(line: str) -> tuple[int, int] | None:
+    """Return a hunk header's old and new line counts, or ``None`` if malformed."""
+    match = _HUNK.match(line)
+    if match is None:
+        return None
+    old = int(match.group(1) or "1")
+    new = int(match.group(2) or "1")
+    return old, new
+
+
+def _hunk_counts(line: str, old_left: int, new_left: int) -> tuple[int, int] | None:
+    """Apply one hunk body line to the remaining counts, or return ``None`` if invalid."""
+    if line.startswith("\\"):
+        return old_left, new_left
+    if line.startswith("-"):
+        return old_left - 1, new_left
+    if line.startswith("+"):
+        return old_left, new_left - 1
+    if line.startswith(" ") or line == "":
+        return old_left - 1, new_left - 1
+    return None
+
+
 def _parse_patch(patch: str) -> tuple[tuple[str, ...], bool]:
     """Return the headers' paths and whether every diff header was recognised."""
     paths: set[str] = set()
     complete = True
     in_hunk = False
+    old_left = 0
+    new_left = 0
     for line in patch.splitlines():
         if line.startswith("diff --git "):
+            if in_hunk:
+                complete = False
             in_hunk = False
             found = _diff_paths(line[len("diff --git ") :])
             if found is None:
                 complete = False
             else:
                 paths.update(found)
-        elif line.startswith("@@"):
-            in_hunk = True
-        elif not in_hunk and not _parse_header_line(line, paths):
+            continue
+        if in_hunk:
+            if line.startswith("@@"):
+                complete = False
+                in_hunk = False
+                continue
+            counts = _hunk_counts(line, old_left, new_left)
+            if counts is None:
+                complete = False
+                continue
+            old_left, new_left = counts
+            in_hunk = old_left > 0 or new_left > 0
+            continue
+        if line.startswith("@@"):
+            remaining = _hunk_remaining(line)
+            if remaining is None:
+                complete = False
+                continue
+            old_left, new_left = remaining
+            in_hunk = old_left > 0 or new_left > 0
+        elif not _parse_header_line(line, paths):
             complete = False
+    if in_hunk:
+        complete = False
     return tuple(sorted(paths)), complete
 
 

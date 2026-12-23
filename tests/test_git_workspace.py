@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -172,10 +173,7 @@ def _apply_results(last: CommandResult) -> list[CommandResult | Exception]:
         _ok(),
         _ok(),
         _ok(),
-        _ok(),
         _ok("tree\n"),
-        _ok(),
-        _ok(""),
         last,
     ]
 
@@ -252,8 +250,12 @@ def test_token_is_attached_only_to_the_trusted_https_origin(tmp_path: Path) -> N
     )
     trusted.clone(tmp_path / "trusted", token=token, deadline=deadline)
     trusted.push(tmp_path, branch="greenhouses/issue-1", token=token, deadline=deadline)
+    expected = "Authorization: Basic " + base64.b64encode(b"x-access-token:token-value").decode(
+        "ascii"
+    )
     for _argv, env in trusted_runner.calls:
-        assert "Authorization: Bearer token-value" in (env or {}).values()
+        assert expected in (env or {}).values()
+        assert "Authorization: Bearer token-value" not in (env or {}).values()
 
     local_runner = Scripted([_ok(), _ok()])
     local = GitWorkspace(

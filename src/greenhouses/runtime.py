@@ -45,6 +45,7 @@ from greenhouses.core import (
 )
 
 EXECUTION_BUDGET: Final = 600.0
+MAX_SCAN_ATTEMPTS: Final = 3
 
 
 @dataclass
@@ -117,33 +118,48 @@ def verify_revision(trigger: Trigger, item: WorkItem) -> None:
         raise StaleError("the work item changed since it was scanned")
 
 
+@dataclass(frozen=True)
+class ScanRetry:
+    """The scan trigger to run next, or the exhaustion detail when the cap is reached."""
+
+    trigger: Trigger | None
+    detail: str | None = None
+
+
 def retryable_scan_trigger(
     item: WorkItem,
     runs: RunStateStore,
     occurrence_of: Callable[[WorkItemRef], str],
-) -> Trigger:
+) -> ScanRetry:
     """Return a fresh scan trigger for a denied or failed run, or the idempotent one.
 
-    A terminal ``denied`` or ``failed`` result must not be replayed forever: a
-    later scan looks up the current approval occurrence and starts a distinct run
-    for the same revision. A successful run keeps its key so a repeat scan writes
-    nothing, while a stored ``failed`` occurrence is bypassed for a new attempt.
-    An unchanged denial keeps the same occurrence and therefore stays idempotent.
+    A terminal ``denied`` or ``failed`` result is replayed with the current
+    approval occurrence for up to ``MAX_SCAN_ATTEMPTS`` attempts per item
+    revision; once the cap is reached no execution starts and the last failure
+    type is reported. A successful run keeps its key and an unchanged denial
+    keeps its occurrence.
     """
     trigger = scan_trigger(item)
     record = runs.get(trigger.key)
     if record is None or record.outcome not in {Outcome.DENIED, Outcome.FAILED}:
-        return trigger
+        return ScanRetry(trigger)
     occurrence = occurrence_of(item.reference)
+    if not occurrence:
+        return ScanRetry(trigger)
+    failures = 1 if record.outcome is Outcome.FAILED else 0
+    detail = record.detail if record.outcome is Outcome.FAILED else None
     attempt = 0
-    while occurrence:
+    while True:
         suffix = "" if attempt == 0 else f":{attempt}"
         candidate = scan_trigger(item, occurrence=f"{occurrence}{suffix}")
         stored = runs.get(candidate.key)
         if stored is None or stored.outcome is not Outcome.FAILED:
-            return candidate
+            return ScanRetry(candidate)
+        failures += 1
+        detail = stored.detail or detail
+        if failures >= MAX_SCAN_ATTEMPTS:
+            return ScanRetry(None, detail or "failed")
         attempt += 1
-    return trigger
 
 
 def configure(ports: Ports, item: WorkItem) -> ExecutionRequest:

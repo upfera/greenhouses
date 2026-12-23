@@ -8,6 +8,7 @@ supervisor never force-pushes, pushes to the default branch or merges.
 
 from __future__ import annotations
 
+import base64
 import hmac
 import os
 import re
@@ -135,7 +136,10 @@ class GitWorkspace:
         }
         entries: list[tuple[str, str]] = [("credential.helper", "")]
         if token is not None:
-            entries.append(("http.extraheader", f"Authorization: Bearer {token.reveal()}"))
+            credentials = base64.b64encode(f"x-access-token:{token.reveal()}".encode()).decode(
+                "ascii"
+            )
+            entries.append(("http.extraheader", f"Authorization: Basic {credentials}"))
         env["GIT_CONFIG_COUNT"] = str(len(entries))
         for index, (key, value) in enumerate(entries):
             env[f"GIT_CONFIG_KEY_{index}"] = key
@@ -289,95 +293,14 @@ class GitWorkspace:
         target = f"refs/remotes/origin/{branch}" if remote else "HEAD"
         self._git(["checkout", "-B", branch, target], cwd=repository, deadline=deadline)
 
-    def _index_entry_mode(self, repository: Path, path: str, *, deadline: float) -> str | None:
-        """Return the index mode of the exact ``path``, or ``None`` when absent or a tree."""
-        result = self._git(
-            ["ls-files", "--stage", "-z", "--", f":(literal){path}"],
-            cwd=repository,
-            deadline=deadline,
-        )
-        for entry in result.stdout.split("\0"):
-            meta, separator, entry_path = entry.partition("\t")
-            if separator and entry_path == path:
-                return meta.split(" ", 1)[0]
-        return None
-
-    def _index_has_path(self, repository: Path, path: str, *, deadline: float) -> bool:
-        """Return whether the index holds ``path`` itself or any path under it."""
-        result = self._git(
-            ["ls-files", "-z", "--", f":(literal){path}"],
-            cwd=repository,
-            deadline=deadline,
-        )
-        return bool(result.stdout.strip("\0"))
-
-    def _clear_conflicts(self, repository: Path, path: str, *, deadline: float) -> None:
-        """Remove index entries that would collide with writing ``path`` as a file.
-
-        A branch may hold a file where the patch now has a directory (an ancestor
-        of ``path``), or a directory where the patch now has a file (``path``
-        itself and its descendants). Both must be removed before restoring the
-        patch result.
-        """
-        parts = path.split("/")
-        for index in range(1, len(parts)):
-            ancestor = "/".join(parts[:index])
-            if self._index_entry_mode(repository, ancestor, deadline=deadline) is not None:
-                self._git(
-                    ["rm", "-f", "--", f":(literal){ancestor}"],
-                    cwd=repository,
-                    deadline=deadline,
-                )
-        if self._index_has_path(repository, path, deadline=deadline):
-            self._git(
-                ["rm", "-r", "-f", "--", f":(literal){path}"],
-                cwd=repository,
-                deadline=deadline,
-            )
-
-    def _overlay_patch(
-        self, repository: Path, *, base: str, new_tree: str, deadline: float
-    ) -> None:
-        """Stage the patch's result over the branch while keeping its other paths."""
-        self._git(["read-tree", "--reset", "-u", "HEAD"], cwd=repository, deadline=deadline)
-        changed = self._git(
-            ["diff-tree", "-r", "--no-renames", "--name-status", "-z", base, new_tree],
-            cwd=repository,
-            deadline=deadline,
-        ).stdout
-        entries = changed.split("\0")
-        for status, path in zip(entries[0::2], entries[1::2], strict=False):
-            if status == "D":
-                if self._index_entry_mode(repository, path, deadline=deadline) is not None:
-                    self._git(
-                        ["rm", "-f", "--", f":(literal){path}"],
-                        cwd=repository,
-                        deadline=deadline,
-                    )
-                continue
-            self._clear_conflicts(repository, path, deadline=deadline)
-            self._git(
-                [
-                    "restore",
-                    "--source",
-                    new_tree,
-                    "--staged",
-                    "--worktree",
-                    "--",
-                    f":(literal){path}",
-                ],
-                cwd=repository,
-                deadline=deadline,
-            )
-
     def apply_and_commit(self, repository: Path, *, spec: CommitSpec, deadline: float) -> None:
         """Check and apply ``spec.patch`` against its base, then commit it as the App.
 
-        The execution patch is always generated against the default branch, so
-        the working tree is reset to ``spec.base`` before applying it. Its
-        resulting paths are then staged over the issue branch head, so a newer
-        revision overwrites paths an earlier revision committed while other
-        branch paths stay in place.
+        The execution patch is always generated against the default branch, so the
+        worktree and index are reset to ``spec.base`` before applying it. The commit
+        is made on top of the issue branch head with the resulting tree, so the
+        branch's changes against the default branch equal exactly this patch and
+        no force-push is needed.
         """
         self._git(["read-tree", "--reset", "-u", spec.base], cwd=repository, deadline=deadline)
         checked = self._git(
@@ -390,14 +313,12 @@ class GitWorkspace:
         if checked.returncode != 0:
             raise ArtifactError("the patch does not apply cleanly")
         self._git(
-            ["apply", "-"],
+            ["apply", "--index", "-"],
             cwd=repository,
             deadline=deadline,
             input_text=spec.patch,
         )
-        self._git(["add", "-A"], cwd=repository, deadline=deadline)
-        new_tree = self._git(["write-tree"], cwd=repository, deadline=deadline).stdout.strip()
-        self._overlay_patch(repository, base=spec.base, new_tree=new_tree, deadline=deadline)
+        tree = self._git(["write-tree"], cwd=repository, deadline=deadline).stdout.strip()
         staged = self._git(
             ["diff", "--cached", "--quiet"],
             cwd=repository,
@@ -408,7 +329,6 @@ class GitWorkspace:
             raise ArtifactError("the patch changes nothing")
         if staged.returncode != 1:
             raise GitError("git could not inspect the staged changes")
-        tree = self._git(["write-tree"], cwd=repository, deadline=deadline).stdout.strip()
         parent = self._git(["rev-parse", "HEAD"], cwd=repository, deadline=deadline).stdout.strip()
         signature = self._signature(
             tree=tree,
