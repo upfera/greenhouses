@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
+from urllib.parse import urlsplit
 
 from greenhouses.adapters.process import CommandResult, ProcessError, run_command
 from greenhouses.core import ArtifactError, DeniedError, SecretValue
@@ -60,6 +61,40 @@ def _remaining(deadline: float) -> float:
     return remaining
 
 
+def remote_accepts_token(remote_url: str, *, trusted_origin: str) -> bool:
+    """Validate a remote URL and return whether it is the trusted repository origin.
+
+    Only the trusted HTTPS origin may receive the installation token. Local
+    absolute paths and ``file://`` URLs are accepted as token-free test remotes.
+    Userinfo, non-TLS schemes and any other host or path are rejected.
+    """
+    if not remote_url:
+        raise GitError("the remote URL is empty")
+    parts = urlsplit(remote_url)
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise GitError("the remote URL must not contain userinfo")
+    if parts.scheme == "" and remote_url.startswith("/"):
+        return False
+    if (
+        parts.scheme == "file"
+        and parts.netloc in ("", "localhost")
+        and not parts.query
+        and not parts.fragment
+    ):
+        return False
+    trusted = urlsplit(trusted_origin)
+    if (
+        parts.scheme != "https"
+        or parts.hostname != trusted.hostname
+        or parts.port != trusted.port
+        or parts.path not in (trusted.path, trusted.path.removesuffix(".git"))
+        or parts.query
+        or parts.fragment
+    ):
+        raise GitError("the remote URL is not the trusted repository origin")
+    return True
+
+
 class GitWorkspace:
     """Clones, applies patches and pushes branches under the App identity."""
 
@@ -67,12 +102,14 @@ class GitWorkspace:
         self,
         *,
         remote_url: str,
+        trusted_origin: str,
         bot_login: str,
         app_id: str,
         timeout: float = 60.0,
         runner: CommandRunner = run_command,
     ) -> None:
         self._remote_url = remote_url
+        self._token_remote = remote_accepts_token(remote_url, trusted_origin=trusted_origin)
         self._bot_login = bot_login
         self._bot_email = f"{app_id}+{bot_login}@users.noreply.github.com"
         self._timeout = timeout
@@ -110,12 +147,13 @@ class GitWorkspace:
         input_text: str | None = None,
         check: bool = True,
     ) -> CommandResult:
+        effective = token if self._token_remote else None
         try:
             result = self._runner(
                 ["git", *arguments],
                 timeout=_remaining(deadline),
                 cwd=str(cwd),
-                env=self._environment(cwd, token),
+                env=self._environment(cwd, effective),
                 input_text=input_text,
             )
         except ProcessError as error:

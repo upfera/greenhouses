@@ -68,6 +68,7 @@ def make_provider(
     *,
     runner: CommandRunner | None = None,
     timeout: float = 5.0,
+    remote_url: str | None = None,
 ) -> ImplementProvider:
     key = write_key(tmp_path)
     provider = ImplementProvider(
@@ -78,7 +79,7 @@ def make_provider(
         timeout=timeout,
         workspace_root=tmp_path / "workspaces",
         git_runner=runner,
-        remote_url=str(origin),
+        remote_url=str(origin) if remote_url is None else remote_url,
     )
     provider.authenticate()
     return provider

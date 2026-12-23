@@ -590,8 +590,12 @@ the run `failed` with nothing pushed. The whole artifact is bounded by the core'
 
 The supervisor applies the patch in its own clean clone on branch
 `greenhouses/issue-<number>` and pushes with the installation token only in the
-environment of that push command. It never pushes to the default branch, never
-force-pushes, never merges and never changes repository settings. A branch
+environment of that push command. The clone URL must be the repository's trusted
+HTTPS origin (`https://github.com/<owner>/<name>.git`); URLs with userinfo,
+non-TLS schemes or any other host or path are rejected before a token-bearing
+git command runs, and local test remotes never receive the token. It never
+pushes to the default branch, never force-pushes, never merges and never changes
+repository settings. A branch
 carrying a commit by any author other than the Developer App ends the run
 `denied`. A run that failed after pushing leaves the branch and the next approved
 run reuses it.

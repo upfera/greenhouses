@@ -7,10 +7,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from implement_support import approve, artifact, make_provider
+from implement_support import Recorder, approve, artifact, make_provider
 from triage_support import issue_revision, private_key_text
 
 from greenhouses.adapters.github import GitHubError, ImplementProvider
+from greenhouses.adapters.github.git import GitError
 from greenhouses.adapters.github.implement import _closes, _pr_body, _time_left
 from greenhouses.core import (
     ArtifactError,
@@ -233,3 +234,30 @@ def test_publish_rejects_expired_timeout(tmp_path: Path) -> None:
     provider = _read_provider(tmp_path, fake)
     with pytest.raises(GitHubError, match="deadline is spent"):
         provider.publish(_publication(provider), timeout=0)
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://user:pass@github.com/owner/repo.git",
+        "http://github.com/owner/repo.git",
+        "https://attacker.example/owner/repo.git",
+        "https://github.com/owner/other.git",
+        "git@github.com:owner/repo.git",
+    ],
+)
+def test_untrusted_remote_url_is_rejected_before_any_git_command(
+    tmp_path: Path, remote: str
+) -> None:
+    fake = _fake()
+    recorder = Recorder()
+    provider = make_provider(
+        tmp_path,
+        fake,
+        tmp_path / "unused.git",
+        runner=recorder,
+        remote_url=remote,
+    )
+    with pytest.raises(GitError, match="remote URL"):
+        provider.prepare_workspace(WorkItemRef("1"))
+    assert recorder.calls == []

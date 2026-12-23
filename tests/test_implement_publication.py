@@ -52,7 +52,7 @@ def _author_identity(origin: Path, branch: str) -> list[tuple[str, ...]]:
     return [tuple(line.split("\0")) for line in output.splitlines() if line]
 
 
-def test_publish_creates_branch_and_pr_and_isolates_credentials(  # noqa: PLR0915 - credential walk
+def test_publish_creates_branch_and_pr_and_isolates_credentials(
     tmp_path: Path,
 ) -> None:
     fake, origin = _approved(tmp_path)
@@ -87,12 +87,9 @@ def test_publish_creates_branch_and_pr_and_isolates_credentials(  # noqa: PLR091
     clone_calls = command_index(recorder, "clone")
     push_calls = command_index(recorder, "push")
     assert clone_calls and push_calls
-    for index, (_argv, env, _cwd, _input) in enumerate(recorder.calls):
+    for _argv, env, _cwd, _input in recorder.calls:
         values = " ".join(env.values())
-        if index in clone_calls or index in push_calls:
-            assert token in values
-        else:
-            assert token not in values
+        assert token not in values
         assert key not in values and key_path not in values
     push_argv = recorder.calls[push_calls[0]][0]
     assert push_argv[-1] == "refs/heads/greenhouses/issue-1:refs/heads/greenhouses/issue-1"

@@ -115,9 +115,8 @@ class ImplementProvider(GitHubProvider):
             per_page=per_page,
         )
         self._repository_name = repository
-        self._remote_url = (
-            f"https://github.com/{repository}.git" if remote_url is None else remote_url
-        )
+        self._trusted_origin = f"https://github.com/{repository}.git"
+        self._remote_url = self._trusted_origin if remote_url is None else remote_url
         self._workspace_root = None if workspace_root is None else Path(workspace_root)
         self._workspaces: dict[str, Path] = {}
         self._git_runner = git_runner
@@ -132,6 +131,7 @@ class ImplementProvider(GitHubProvider):
             runner = run_command if self._git_runner is None else self._git_runner
             self._tools = GitWorkspace(
                 remote_url=self._remote_url,
+                trusted_origin=self._trusted_origin,
                 bot_login=self._bot_login,
                 app_id=self._app_id,
                 timeout=self._git_timeout,
