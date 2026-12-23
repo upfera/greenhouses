@@ -609,8 +609,9 @@ private key that never leaves the supervisor. Author name and email are
 forgeable by anyone who can push, so a branch carrying a commit by another author
 or without a valid App attestation ends the run `denied`. A newer revision
 reconciles file and directory path changes over the existing branch instead of
-failing on an ancestor/descendant collision. A run that failed after pushing
-leaves the branch and the next approved run reuses it.
+failing on an ancestor/descendant collision. A failed run is retried on a
+subsequent scan for the same approved revision: a run that failed after pushing
+leaves the branch, and the retry reuses it without a second commit.
 
 The pull request body contains the execution's report and links the issue with
 `Closes #<number>`, followed by the hidden marker

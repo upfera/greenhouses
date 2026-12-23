@@ -50,7 +50,7 @@ from greenhouses.roles.review import ROLE as REVIEW_ROLE
 from greenhouses.roles.review import ReviewRole
 from greenhouses.roles.triage import ROLE as TRIAGE_ROLE
 from greenhouses.roles.triage import TriageRole
-from greenhouses.runtime import run
+from greenhouses.runtime import retryable_scan_trigger, run
 
 _USAGE: Final = (
     "usage: greenhouses run | greenhouses triage scan --config <path> | "
@@ -507,12 +507,7 @@ def scan_implement(  # noqa: PLR0913 - composition mirrors the other scan comman
     role = ImplementRole(workspace=provider.workspace_path)
     lines: list[ScanLine] = []
     for item in provider.list_open_issues():
-        trigger = scan_trigger(item)
-        record = store.get(trigger.key)
-        if record is not None and record.outcome is Outcome.DENIED:
-            occurrence = provider.approval_occurrence(item.reference)
-            if occurrence:
-                trigger = scan_trigger(item, occurrence=occurrence)
+        trigger = retryable_scan_trigger(item, store, provider.approval_occurrence)
         ports = Ports(
             source=provider,
             role=role,

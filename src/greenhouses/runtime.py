@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
@@ -28,6 +28,7 @@ from greenhouses.core import (
     ResultArtifact,
     RunConfig,
     RunState,
+    RunStateStore,
     SourceError,
     StaleError,
     SupersededError,
@@ -35,6 +36,7 @@ from greenhouses.core import (
     Trigger,
     TriggerSource,
     WorkItem,
+    WorkItemRef,
     advance,
     outcome_for,
     parse_artifact,
@@ -113,6 +115,35 @@ def verify_revision(trigger: Trigger, item: WorkItem) -> None:
         and scan_trigger(item, occurrence=trigger.occurrence).key != trigger.key
     ):
         raise StaleError("the work item changed since it was scanned")
+
+
+def retryable_scan_trigger(
+    item: WorkItem,
+    runs: RunStateStore,
+    occurrence_of: Callable[[WorkItemRef], str],
+) -> Trigger:
+    """Return a fresh scan trigger for a denied or failed run, or the idempotent one.
+
+    A terminal ``denied`` or ``failed`` result must not be replayed forever: a
+    later scan looks up the current approval occurrence and starts a distinct run
+    for the same revision. A successful run keeps its key so a repeat scan writes
+    nothing, while a stored ``failed`` occurrence is bypassed for a new attempt.
+    An unchanged denial keeps the same occurrence and therefore stays idempotent.
+    """
+    trigger = scan_trigger(item)
+    record = runs.get(trigger.key)
+    if record is None or record.outcome not in {Outcome.DENIED, Outcome.FAILED}:
+        return trigger
+    occurrence = occurrence_of(item.reference)
+    attempt = 0
+    while occurrence:
+        suffix = "" if attempt == 0 else f":{attempt}"
+        candidate = scan_trigger(item, occurrence=f"{occurrence}{suffix}")
+        stored = runs.get(candidate.key)
+        if stored is None or stored.outcome is not Outcome.FAILED:
+            return candidate
+        attempt += 1
+    return trigger
 
 
 def configure(ports: Ports, item: WorkItem) -> ExecutionRequest:

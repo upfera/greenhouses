@@ -178,6 +178,77 @@ def test_scan_implement_publishes_repeats_and_updates_one_pr(tmp_path: Path) -> 
     assert int(git(["rev-list", "--count", "refs/heads/greenhouses/issue-1"], cwd=origin)) == 3
 
 
+@pytest.mark.parametrize("failures", [1, 2])
+def test_scan_implement_retries_failure_after_push_and_reuses_branch(
+    tmp_path: Path, failures: int
+) -> None:
+    fake, revision = _issue_fake()
+    approve(fake, 1, revision)
+    origin = make_remote(tmp_path)
+    config = make_config(tmp_path, fake)
+    workspace = tmp_path / "ws"
+    remaining = failures
+
+    def failing_pull_create(
+        method: str,
+        url: str,
+        *,
+        timeout: float,
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> FakeHttpResponse:
+        nonlocal remaining
+        if method == "POST" and url.endswith("/pulls") and remaining:
+            remaining -= 1
+            raise RuntimeError("pull request creation failed")
+        return fake.request(method, url, timeout=timeout, headers=headers, body=body)
+
+    branch = "refs/heads/greenhouses/issue-1"
+    for _ in range(failures):
+        failed = scan_implement(
+            config,
+            http_request=failing_pull_create,
+            executor=FakeExecutor(),
+            clock=FakeClock(step=0.01),
+            workspace_root=workspace,
+            remote_url=str(origin),
+        )
+        assert [(line.reference, line.outcome, line.action) for line in failed] == [
+            ("1", "failed", None)
+        ]
+        assert fake.pulls == {}
+        assert int(git(["rev-list", "--count", branch], cwd=origin)) == 2
+
+    retried = scan_implement(
+        config,
+        http_request=fake.request,
+        executor=FakeExecutor(),
+        clock=FakeClock(step=0.01),
+        workspace_root=workspace,
+        remote_url=str(origin),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in retried] == [
+        ("1", "published", "created")
+    ]
+    assert len(fake.pulls) == 1
+    assert int(git(["rev-list", "--count", branch], cwd=origin)) == 2
+    writes = len(_api_writes(fake))
+    repeat_executor = FakeExecutor()
+    repeat = scan_implement(
+        config,
+        http_request=fake.request,
+        executor=repeat_executor,
+        clock=FakeClock(step=0.01),
+        workspace_root=workspace,
+        remote_url=str(origin),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in repeat] == [
+        ("1", "published", "existing")
+    ]
+    assert repeat_executor.requests == []
+    assert len(_api_writes(fake)) == writes
+
+
 def test_scan_before_approval_then_approval_implements(tmp_path: Path) -> None:
     fake, revision = _issue_fake()
     fake.add_comment(1, author="maintainer", body="just a note", permission="write")
