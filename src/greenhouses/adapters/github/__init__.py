@@ -461,3 +461,9 @@ ReviewProvider = _ReviewProvider
 GitHubReviewProvider = _ReviewProvider
 PullRequestProvider = _ReviewProvider
 GitHubPullRequestProvider = _ReviewProvider
+
+from .git import CommandRunner as CommandRunner  # noqa: E402 - exported for composition
+from .implement import ImplementProvider as _ImplementProvider  # noqa: E402 - exported after base
+
+ImplementProvider = _ImplementProvider
+GitHubImplementProvider = _ImplementProvider

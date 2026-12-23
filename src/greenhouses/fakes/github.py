@@ -12,6 +12,7 @@ import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import unquote
 
 _NOT_FOUND: Final = 404
 _INSTALLATION_VALUE: Final = "-".join(("fake", "installation", "value"))
@@ -76,6 +77,7 @@ class FakeGitHub:
         self.issues: dict[int, dict[str, object]] = {}
         self.comments: dict[int, list[dict[str, object]]] = {}
         self.pulls: dict[int, dict[str, object]] = {}
+        self.pull_refs: dict[int, dict[str, str]] = {}
         self.reviews: dict[int, list[dict[str, object]]] = {}
         self.check_runs: dict[str, list[dict[str, object]]] = {}
         self.files: dict[tuple[str, str | None], str] = {}
@@ -130,7 +132,7 @@ class FakeGitHub:
         self.issues[number] = entry
         self.comments[number] = []
 
-    def add_pull_request(
+    def add_pull_request(  # noqa: PLR0913 - mirrors the REST pull request fields
         self,
         number: int,
         *,
@@ -139,6 +141,8 @@ class FakeGitHub:
         state: str = "open",
         head: str | None = None,
         diff: str = "",
+        branch: str | None = None,
+        base: str | None = None,
     ) -> None:
         self.add_issue(number, title=title, body=body, state=state, pull_request=True)
         pull = self.pulls[number]
@@ -147,6 +151,11 @@ class FakeGitHub:
         pull["state"] = state
         pull["head"] = f"head-{number}" if head is None else head
         pull["diff"] = diff
+        if branch is not None or base is not None:
+            self.pull_refs[number] = {
+                "head": branch or f"head-{number}",
+                "base": base or "main",
+            }
 
     def edit_issue(
         self,
@@ -226,6 +235,21 @@ class FakeGitHub:
             }
         )
         return comment_id
+
+    def edit_comment(
+        self,
+        number: int,
+        comment_id: int,
+        *,
+        body: str | None = None,
+        created_at: str | None = None,
+        updated_at: str | None = None,
+    ) -> None:
+        for comment in self.comments.get(number, []):
+            if comment.get("id") == comment_id:
+                updates = {"body": body, "created_at": created_at, "updated_at": updated_at}
+                comment.update({key: value for key, value in updates.items() if value is not None})
+                return
 
     def set_permission(self, login: str, permission: str) -> None:
         self.permissions[login] = permission
@@ -312,7 +336,10 @@ class FakeGitHub:
         if method != "GET":
             self.writes.append((method, url, body))
         path, _, query = url.partition("?")
-        params = dict(part.split("=", 1) for part in query.split("&") if "=" in part)
+        params = {
+            unquote(key): unquote(value)
+            for key, value in (part.split("=", 1) for part in query.split("&") if "=" in part)
+        }
         parts = [part for part in path.removeprefix("https://api.github.com").split("/") if part]
         document: object = None if body is None else json.loads(body.decode("utf-8"))
         return self._route(method, parts, params, document, headers)
@@ -389,11 +416,16 @@ class FakeGitHub:
         if not self._app_allows("pull_requests"):
             return _json_response(403, {"message": "Resource not accessible by integration"})
         if rest == ["pulls"]:
+            if method == "POST":
+                return self._create_pull_request(document)
             state = params.get("state")
+            head_filter = params.get("head")
+            target = None if head_filter is None else head_filter.split(":", 1)[-1]
             entries = [
                 self._pull_json(number, pull)
                 for number, pull in sorted(self.pulls.items())
-                if state is None or pull["state"] == state
+                if (state in (None, "all") or pull["state"] == state)
+                and (target is None or self._pull_branch(number) == target)
             ]
             return self._page("/repos/" + self.repository + "/pulls", list(entries), params)
         if len(rest) == 2 and rest[0] == "pulls" and rest[1].isdigit():
@@ -401,6 +433,8 @@ class FakeGitHub:
             if number not in self.pulls:
                 return _json_response(_NOT_FOUND, {"message": "not found"})
             pull = self.pulls[number]
+            if method == "PATCH":
+                return self._update_pull_request(number, document)
             if "diff" in _header(headers, "accept"):
                 return FakeHttpResponse(
                     200, str(pull["diff"]).encode("utf-8"), {"content-type": "text/plain"}
@@ -489,15 +523,46 @@ class FakeGitHub:
             )
         return None
 
+    def _pull_branch(self, number: int) -> str:
+        refs = self.pull_refs.get(number)
+        return f"head-{number}" if refs is None else refs["head"]
+
     def _pull_json(self, number: int, pull: Mapping[str, object]) -> dict[str, object]:
+        head: dict[str, object] = {"sha": pull["head"]}
+        base: dict[str, object] = {"sha": "base"}
+        refs = self.pull_refs.get(number)
+        if refs is not None:
+            head["ref"] = refs["head"]
+            base["ref"] = refs["base"]
         return {
             "number": number,
-            "title": pull["title"],
-            "state": pull["state"],
-            "body": pull["body"],
-            "head": {"sha": pull["head"]},
-            "base": {"sha": "base"},
+            **{key: pull[key] for key in ("title", "state", "body")},
+            "head": head,
+            "base": base,
         }
+
+    def _create_pull_request(self, document: object) -> FakeHttpResponse:
+        values = document if isinstance(document, Mapping) else {}
+        fields = [values.get(key) for key in ("title", "body", "head", "base")]
+        if not all(isinstance(value, str) and value for value in fields):
+            return _json_response(422, {"message": "invalid pull request"})
+        title, body, head, base = fields
+        number = max([*self.issues, *self.pulls], default=0) + 1
+        self.add_pull_request(
+            number, title=str(title), body=str(body), branch=str(head), base=str(base)
+        )
+        return _json_response(201, self._pull_json(number, self.pulls[number]))
+
+    def _update_pull_request(self, number: int, document: object) -> FakeHttpResponse:
+        if not isinstance(document, Mapping):
+            return _json_response(404, {"message": "not found"})
+        title, body = document.get("title"), document.get("body")
+        self.edit_pull_request(
+            number,
+            title=title if isinstance(title, str) else None,
+            body=body if isinstance(body, str) else None,
+        )
+        return _json_response(200, self._pull_json(number, self.pulls[number]))
 
     def _issue(self, number: int) -> FakeHttpResponse:
         entry = self.issues.get(number)

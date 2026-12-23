@@ -58,6 +58,7 @@ from .ports import (
     WorkItemSource,
 )
 from .publications import Publication, PublicationResult, publication_key
+from .pull_requests import is_format_patch, patch_paths, touches_prefix, valid_title
 from .revisions import revision_of
 from .secrets import (
     MIN_SECRET_LENGTH,
@@ -123,11 +124,15 @@ __all__ = [
     "advance",
     "checked_secret",
     "event_trigger",
+    "is_format_patch",
     "lease_expiry",
     "outcome_for",
     "parse_artifact",
+    "patch_paths",
     "publication_key",
     "revision_of",
     "scan_trigger",
+    "touches_prefix",
     "transitions",
+    "valid_title",
 ]

@@ -1,0 +1,267 @@
+"""Git commands for the supervisor's clones and branches.
+
+Every command receives an explicit, minimal environment. The installation token
+is placed only in the environment of the clone and push commands, never in an
+argument or a repository config file, and credential helpers are disabled. The
+supervisor never force-pushes, pushes to the default branch or merges.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, Protocol
+
+from greenhouses.adapters.process import CommandResult, ProcessError, run_command
+from greenhouses.core import ArtifactError, DeniedError, SecretValue
+
+_REVISION_TRAILER: Final = re.compile(r"^Greenhouses-Revision: (\S+)\s*$", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class CommitSpec:
+    """The commit one applied patch becomes on the issue branch."""
+
+    branch: str
+    title: str
+    patch: str
+    revision: str
+    issue: str
+
+
+class GitError(Exception):
+    """A git command failed or the repository is not in the expected state."""
+
+
+class CommandRunner(Protocol):
+    """One process command callable, with an explicit environment."""
+
+    def __call__(
+        self,
+        argv: Sequence[str],
+        *,
+        timeout: float,
+        cwd: str | Path | None = None,
+        env: Mapping[str, str] | None = None,
+        input_text: str | None = None,
+    ) -> CommandResult: ...
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if not 0 < remaining < float("inf"):
+        raise GitError("the git command deadline is spent")
+    return remaining
+
+
+class GitWorkspace:
+    """Clones, applies patches and pushes branches under the App identity."""
+
+    def __init__(
+        self,
+        *,
+        remote_url: str,
+        bot_login: str,
+        app_id: str,
+        timeout: float = 60.0,
+        runner: CommandRunner = run_command,
+    ) -> None:
+        self._remote_url = remote_url
+        self._bot_login = bot_login
+        self._bot_email = f"{app_id}+{bot_login}@users.noreply.github.com"
+        self._timeout = timeout
+        self._runner = runner
+
+    @property
+    def bot_email(self) -> str:
+        return self._bot_email
+
+    def _environment(self, cwd: Path, token: SecretValue | None) -> dict[str, str]:
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(cwd),
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "LC_ALL": "C",
+        }
+        entries: list[tuple[str, str]] = [("credential.helper", "")]
+        if token is not None:
+            entries.append(("http.extraheader", f"Authorization: Bearer {token.reveal()}"))
+        env["GIT_CONFIG_COUNT"] = str(len(entries))
+        for index, (key, value) in enumerate(entries):
+            env[f"GIT_CONFIG_KEY_{index}"] = key
+            env[f"GIT_CONFIG_VALUE_{index}"] = value
+        return env
+
+    def _git(
+        self,
+        arguments: Sequence[str],
+        *,
+        cwd: Path,
+        deadline: float,
+        token: SecretValue | None = None,
+        input_text: str | None = None,
+        check: bool = True,
+    ) -> CommandResult:
+        try:
+            result = self._runner(
+                ["git", *arguments],
+                timeout=_remaining(deadline),
+                cwd=str(cwd),
+                env=self._environment(cwd, token),
+                input_text=input_text,
+            )
+        except ProcessError as error:
+            raise GitError(str(error)) from error
+        if check and result.returncode != 0:
+            detail = result.stderr.strip() or result.stdout.strip()
+            raise GitError(f"git {arguments[0]} failed: {detail}")
+        return result
+
+    def clone(self, destination: Path, *, token: SecretValue, deadline: float) -> Path:
+        """Clone the clean remote URL into ``destination`` with the token in env only."""
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        self._git(
+            ["clone", "--no-tags", self._remote_url, str(destination)],
+            cwd=destination.parent,
+            deadline=deadline,
+            token=token,
+        )
+        return destination
+
+    def default_branch(self, repository: Path, *, deadline: float) -> str:
+        """Return the branch the clone has checked out as its default."""
+        result = self._git(["symbolic-ref", "--short", "HEAD"], cwd=repository, deadline=deadline)
+        branch = result.stdout.strip()
+        if not branch:
+            raise GitError("the clone has no default branch")
+        return branch
+
+    def remote_branch_exists(self, repository: Path, branch: str, *, deadline: float) -> bool:
+        result = self._git(
+            ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"],
+            cwd=repository,
+            deadline=deadline,
+            check=False,
+        )
+        return result.returncode == 0
+
+    def check_branch_authors(
+        self,
+        repository: Path,
+        *,
+        branch: str,
+        default_branch: str,
+        deadline: float,
+    ) -> None:
+        """Deny a branch carrying any commit authored by another identity."""
+        result = self._git(
+            [
+                "log",
+                "--format=%an%x00%ae",
+                f"origin/{default_branch}..refs/remotes/origin/{branch}",
+            ],
+            cwd=repository,
+            deadline=deadline,
+        )
+        for line in result.stdout.splitlines():
+            if not line:
+                continue
+            name, _, email = line.partition("\0")
+            if name != self._bot_login or email != self._bot_email:
+                raise DeniedError("the branch carries a commit by another author")
+
+    def branch_revision(self, repository: Path, *, branch: str, deadline: float) -> str | None:
+        """Return the revision trailer of the remote branch head, if any."""
+        result = self._git(
+            ["log", "-1", "--format=%B", f"refs/remotes/origin/{branch}"],
+            cwd=repository,
+            deadline=deadline,
+        )
+        match = _REVISION_TRAILER.search(result.stdout)
+        return None if match is None else match.group(1)
+
+    def checkout(self, repository: Path, *, branch: str, remote: bool, deadline: float) -> None:
+        target = f"refs/remotes/origin/{branch}" if remote else "HEAD"
+        self._git(["checkout", "-B", branch, target], cwd=repository, deadline=deadline)
+
+    def apply_and_commit(self, repository: Path, *, spec: CommitSpec, deadline: float) -> None:
+        """Check and apply ``spec.patch`` on its branch, then commit it as the App."""
+        checked = self._git(
+            ["apply", "--check", "-"],
+            cwd=repository,
+            deadline=deadline,
+            input_text=spec.patch,
+            check=False,
+        )
+        if checked.returncode != 0:
+            raise ArtifactError("the patch does not apply cleanly")
+        self._git(
+            ["apply", "-"],
+            cwd=repository,
+            deadline=deadline,
+            input_text=spec.patch,
+        )
+        self._git(["add", "-A"], cwd=repository, deadline=deadline)
+        staged = self._git(
+            ["diff", "--cached", "--quiet"],
+            cwd=repository,
+            deadline=deadline,
+            check=False,
+        )
+        if staged.returncode == 0:
+            raise ArtifactError("the patch changes nothing")
+        if staged.returncode != 1:
+            raise GitError("git could not inspect the staged changes")
+        self._git(
+            [
+                "-c",
+                f"user.name={self._bot_login}",
+                "-c",
+                f"user.email={self._bot_email}",
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                spec.title,
+                "-m",
+                f"Greenhouses-Revision: {spec.revision}\nGreenhouses-Issue: #{spec.issue}",
+            ],
+            cwd=repository,
+            deadline=deadline,
+        )
+        current = self._git(
+            ["rev-parse", "--abbrev-ref", "HEAD"], cwd=repository, deadline=deadline
+        )
+        if current.stdout.strip() != spec.branch:  # pragma: no cover - checkout chose the branch
+            raise GitError("the commit was not made on the issue branch")
+
+    def push(
+        self,
+        repository: Path,
+        *,
+        branch: str,
+        token: SecretValue,
+        deadline: float,
+    ) -> None:
+        """Push ``branch`` to its own ref with the token in env only, never forcing."""
+        if branch.startswith("refs/") or ":" in branch or branch.startswith("-"):
+            raise GitError("the branch name is not a plain branch")
+        self._git(
+            [
+                "push",
+                "origin",
+                f"refs/heads/{branch}:refs/heads/{branch}",
+            ],
+            cwd=repository,
+            deadline=deadline,
+            token=token,
+        )
+
+    def remove(self, path: Path) -> None:
+        shutil.rmtree(path, ignore_errors=True)

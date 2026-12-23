@@ -1,0 +1,315 @@
+"""Offline end-to-end implementation scans."""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections.abc import Mapping
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from implement_support import (
+    approve,
+    git,
+    make_remote,
+    patch_for,
+)
+from triage_support import issue_revision, make_config, private_key_text, write_key
+
+from greenhouses.adapters.process import run_command
+from greenhouses.cli import ImplementConfig, ScanLine, scan_implement
+from greenhouses.fakes import (
+    FakeClock,
+    FakeExecutor,
+    FakeGitHub,
+    FakeHttpResponse,
+    implement_artifact_text,
+)
+
+
+def _scan(
+    config: ImplementConfig,
+    fake: FakeGitHub,
+    origin: Path,
+    executor: FakeExecutor,
+    *,
+    workspace_root: Path | None = None,
+) -> list[ScanLine]:
+    return scan_implement(
+        config,
+        http_request=fake.request,
+        executor=executor,
+        clock=FakeClock(step=0.01),
+        workspace_root=workspace_root,
+        remote_url=str(origin),
+    )
+
+
+def _api_writes(fake: FakeGitHub) -> list[tuple[str, str, bytes | None]]:
+    return [write for write in fake.writes if "/access_tokens" not in write[1]]
+
+
+def _issue_fake(number: int = 1, *, title: str = "Issue") -> tuple[FakeGitHub, str]:
+    fake = FakeGitHub(slug="developer-app")
+    fake.add_issue(number, title=title, body="Do it.")
+    revision = issue_revision(title=title, body="Do it.")
+    return fake, revision
+
+
+def test_scan_implement_refusal_table_denies_without_writing_or_executing(tmp_path: Path) -> None:
+    fake = FakeGitHub(slug="developer-app")
+    revisions = {}
+    for number in (1, 2, 3, 4):
+        title = f"Issue {number}"
+        fake.add_issue(number, title=title, body="Do it.")
+        revisions[number] = issue_revision(title=title, body="Do it.")
+    bad_prefix = ("1" if revisions[2][0] != "1" else "2") * 12
+    fake.add_comment(2, author="maintainer", body=f"/approve {bad_prefix}", permission="write")
+    fake.add_comment(
+        3,
+        author="reader",
+        body=f"/approve {revisions[3][:12]}",
+        permission="read",
+    )
+    edited = approve(fake, 4, revisions[4])
+    fake.edit_comment(4, edited, updated_at="later")
+    origin = make_remote(tmp_path)
+    config = make_config(tmp_path, fake)
+    executor = FakeExecutor()
+    lines = _scan(config, fake, origin, executor, workspace_root=tmp_path / "ws")
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "denied", None),
+        ("2", "denied", None),
+        ("3", "denied", None),
+        ("4", "denied", None),
+    ]
+    assert executor.requests == []
+    assert not _api_writes(fake)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["title", "github", "apply"],
+)
+def test_scan_implement_invalid_artifact_fails_without_push(tmp_path: Path, defect: str) -> None:
+    fake, revision = _issue_fake()
+    approve(fake, 1, revision)
+    origin = make_remote(tmp_path)
+    config = make_config(tmp_path, fake)
+    title = "feat: valid"
+    patch = patch_for("ok.txt", "ok\n")
+    if defect == "title":
+        title = "not conventional"
+    elif defect == "github":
+        patch = patch_for(".github/workflows/ci.yml", "x\n")
+    else:
+        patch = (
+            "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\n"
+            "From: Greenhouses <greenhouses@example.com>\n"
+            "Date: Thu, 1 Jan 2026 00:00:00 +0000\n"
+            "Subject: [PATCH] feat: change\n"
+            "\n---\n"
+            "diff --git a/README.md b/README.md\n"
+            "--- a/README.md\n"
+            "+++ b/README.md\n"
+            "@@ -1,1 +1,1 @@\n"
+            "-missing\n"
+            "+changed\n"
+        )
+    artifact_text = implement_artifact_text("1", revision, title=title, patch=patch)
+    lines = _scan(
+        config,
+        fake,
+        origin,
+        FakeExecutor(artifacts={"1": artifact_text}),
+        workspace_root=tmp_path / "ws",
+    )
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "failed", None)
+    ]
+    assert not _api_writes(fake)
+    branch = run_command(
+        ["git", "rev-parse", "--verify", "refs/heads/greenhouses/issue-1"],
+        timeout=10.0,
+        cwd=origin,
+    )
+    assert branch.returncode != 0
+
+
+def test_scan_implement_publishes_repeats_and_updates_one_pr(tmp_path: Path) -> None:
+    fake, revision = _issue_fake()
+    approve(fake, 1, revision)
+    origin = make_remote(tmp_path)
+    config = replace(make_config(tmp_path, fake), workspace_dir=str(tmp_path / "config-ws"))
+    first = _scan(config, fake, origin, FakeExecutor())
+    assert [(line.reference, line.outcome, line.action) for line in first] == [
+        ("1", "published", "created")
+    ]
+    writes = len(_api_writes(fake))
+    assert len(fake.pulls) == 1
+    number, pull = next(iter(fake.pulls.items()))
+    assert "Closes #1" in str(pull["body"])
+    second = _scan(config, fake, origin, FakeExecutor())
+    assert [(line.reference, line.outcome, line.action) for line in second] == [
+        ("1", "published", "existing")
+    ]
+    assert len(_api_writes(fake)) == writes
+    fake.edit_issue(1, body="Do it again.")
+    new_revision = issue_revision(title="Issue", body="Do it again.")
+    approve(fake, 1, new_revision)
+    updated_artifact = implement_artifact_text(
+        "1",
+        new_revision,
+        title="fix: follow up",
+        patch=patch_for("second.txt", "two\n"),
+    )
+    third = _scan(
+        config,
+        fake,
+        origin,
+        FakeExecutor(artifacts={"1": updated_artifact}),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in third] == [
+        ("1", "published", "updated")
+    ]
+    assert len(fake.pulls) == 1
+    assert fake.pulls[number]["title"] == "fix: follow up"
+    assert int(git(["rev-list", "--count", "refs/heads/greenhouses/issue-1"], cwd=origin)) == 3
+
+
+def test_scan_implement_action_lookup_failure_reports_existing(tmp_path: Path) -> None:
+    fake, revision = _issue_fake()
+    approve(fake, 1, revision)
+    origin = make_remote(tmp_path)
+    config = make_config(tmp_path, fake)
+    first = _scan(config, fake, origin, FakeExecutor(), workspace_root=tmp_path / "ws")
+    assert [line.outcome for line in first] == ["published"]
+    writes = len(_api_writes(fake))
+
+    def failing(
+        method: str,
+        url: str,
+        *,
+        timeout: float,
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> FakeHttpResponse:
+        if method == "GET" and "/pulls?" in url:
+            raise RuntimeError("listing failed")
+        return fake.request(method, url, timeout=timeout, headers=headers, body=body)
+
+    second_executor = FakeExecutor()
+    lines = scan_implement(
+        config,
+        http_request=failing,
+        executor=second_executor,
+        clock=FakeClock(step=0.01),
+        workspace_root=tmp_path / "ws",
+        remote_url=str(origin),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "published", "existing")
+    ]
+    assert second_executor.requests == []
+    assert len(_api_writes(fake)) == writes
+
+
+CAPTURE_SCRIPT = """
+import json
+import os
+import sys
+
+raw = sys.stdin.read()
+request = json.loads(raw)
+snapshot = request["snapshot"]
+ref = snapshot["ref"]
+patch = (
+    "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\\n"
+    "From: Greenhouses <greenhouses@example.com>\\n"
+    "Date: Thu, 1 Jan 2026 00:00:00 +0000\\n"
+    "Subject: [PATCH] Implement issue " + ref + "\\n"
+    "\\n---\\n"
+    "diff --git a/captured-" + ref + ".txt b/captured-" + ref + ".txt\\n"
+    "new file mode 100644\\n"
+    "--- /dev/null\\n"
+    "+++ b/captured-" + ref + ".txt\\n"
+    "@@ -0,0 +1 @@\\n"
+    "+captured\\n"
+)
+artifact = {
+    "version": "1",
+    "summary": "implement",
+    "content": {
+        "ref": ref,
+        "revision": snapshot["revision"],
+        "title": "feat: implement issue",
+        "body": "What was done:\\n- Captured.\\n",
+        "patch": patch,
+    },
+}
+with open(os.environ["CAPTURE_PATH"], "w", encoding="utf-8") as handle:
+    json.dump({"argv": sys.argv, "env": dict(os.environ), "stdin": raw}, handle)
+print(json.dumps(artifact))
+"""
+
+
+def test_scan_execution_clone_environment_and_arguments_have_no_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, revision = _issue_fake()
+    approve(fake, 1, revision)
+    origin = make_remote(tmp_path)
+    script = tmp_path / "executor.py"
+    script.write_text(CAPTURE_SCRIPT, encoding="utf-8")
+    capture = tmp_path / "capture.json"
+    monkeypatch.setenv("CAPTURE_PATH", str(capture))
+    parent_secret = "-".join(("parent", "implement", "secret"))
+    monkeypatch.setenv("PARENT_SECRET", parent_secret)
+    key_path = write_key(tmp_path)
+    monkeypatch.setenv("APP_PRIVATE_KEY", private_key_text())
+    monkeypatch.setenv("APP_PRIVATE_KEY_PATH", str(key_path))
+    monkeypatch.setenv("APP_TOKEN", fake.token)
+    config = replace(
+        make_config(tmp_path, fake),
+        executor_command=(sys.executable, str(script)),
+        executor_env=("CAPTURE_PATH", "APP_PRIVATE_KEY", "APP_PRIVATE_KEY_PATH", "APP_TOKEN"),
+    )
+    lines = scan_implement(
+        config,
+        http_request=fake.request,
+        clock=FakeClock(step=0.01),
+        workspace_root=tmp_path / "ws",
+        remote_url=str(origin),
+    )
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "published", "created")
+    ]
+    captured = json.loads(capture.read_text(encoding="utf-8"))
+    blob = json.dumps(captured)
+    for secret in (
+        private_key_text(),
+        str(key_path),
+        config.private_key_path,
+        fake.token,
+        parent_secret,
+    ):
+        assert secret not in blob
+    assert not {
+        "APP_PRIVATE_KEY",
+        "APP_PRIVATE_KEY_PATH",
+        "APP_TOKEN",
+        "PARENT_SECRET",
+    } & set(captured["env"])
+    assert set(captured["env"]) - {"LC_CTYPE"} <= {"PATH", "CAPTURE_PATH"}
+    request = json.loads(captured["stdin"])
+    workspace = Path(request["snapshot"]["workspace"])
+    assert workspace.parent == tmp_path / "ws"
+    workspace_blob = workspace.joinpath(".git", "config").read_text(encoding="utf-8")
+    assert fake.token not in workspace_blob
+    assert str(key_path) not in workspace_blob
+    for path in workspace.rglob("*"):
+        if path.is_file():
+            text = path.read_bytes().decode("utf-8", errors="ignore")
+            assert fake.token not in text and private_key_text() not in text
+    assert request["grants"] == {}
