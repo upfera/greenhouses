@@ -251,14 +251,8 @@ def load_config(path: str | Path) -> TriageConfig:
     )
 
 
-def load_review_config(path: str | Path) -> ReviewConfig:
-    """Read and validate one review scan configuration."""
-    return load_config(path)
-
-
-def load_implement_config(path: str | Path) -> ImplementConfig:
-    """Read and validate one implement scan configuration."""
-    return load_config(path)
+load_review_config = load_config
+load_implement_config = load_config
 
 
 def _resolve_executor(
@@ -473,6 +467,8 @@ def scan_implement(  # noqa: PLR0913 - composition mirrors the other scan comman
     remote_url: str | None = None,
 ) -> list[ScanLine]:
     """Scan every open issue of the configured repository and implement approved ones."""
+    if executor is None and config.executor == "openhands":
+        raise ValueError("the openhands executor is not supported for implement scans")
     private_key = checked_secret(Path(config.private_key_path).read_text(encoding="utf-8"))
     request: HttpRequest = http.request if http_request is None else http_request
     provider = ImplementProvider(
@@ -512,6 +508,11 @@ def scan_implement(  # noqa: PLR0913 - composition mirrors the other scan comman
     lines: list[ScanLine] = []
     for item in provider.list_open_issues():
         trigger = scan_trigger(item)
+        record = store.get(trigger.key)
+        if record is not None and record.outcome is Outcome.DENIED:
+            occurrence = provider.approval_occurrence(item.reference)
+            if occurrence:
+                trigger = scan_trigger(item, occurrence=occurrence)
         ports = Ports(
             source=provider,
             role=role,

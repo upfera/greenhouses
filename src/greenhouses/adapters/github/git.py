@@ -8,6 +8,7 @@ supervisor never force-pushes, pushes to the default branch or merges.
 
 from __future__ import annotations
 
+import hmac
 import os
 import re
 import shutil
@@ -19,9 +20,11 @@ from typing import Final, Protocol
 from urllib.parse import urlsplit
 
 from greenhouses.adapters.process import CommandResult, ProcessError, run_command
-from greenhouses.core import ArtifactError, DeniedError, SecretValue
+from greenhouses.core import ArtifactError, DeniedError, SecretValue, revision_of
 
 _REVISION_TRAILER: Final = re.compile(r"^Greenhouses-Revision: (\S+)\s*$", re.MULTILINE)
+_ISSUE_TRAILER: Final = re.compile(r"^Greenhouses-Issue: #(\S+)\s*$", re.MULTILINE)
+_SIGNATURE_TRAILER: Final = re.compile(r"^Greenhouses-Signature: ([0-9a-f]{64})\s*$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -98,13 +101,14 @@ def remote_accepts_token(remote_url: str, *, trusted_origin: str) -> bool:
 class GitWorkspace:
     """Clones, applies patches and pushes branches under the App identity."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the keyword arguments are independent git options
         self,
         *,
         remote_url: str,
         trusted_origin: str,
         bot_login: str,
         app_id: str,
+        signing_key: SecretValue,
         timeout: float = 60.0,
         runner: CommandRunner = run_command,
     ) -> None:
@@ -112,6 +116,7 @@ class GitWorkspace:
         self._token_remote = remote_accepts_token(remote_url, trusted_origin=trusted_origin)
         self._bot_login = bot_login
         self._bot_email = f"{app_id}+{bot_login}@users.noreply.github.com"
+        self._signing_key = signing_key
         self._timeout = timeout
         self._runner = runner
 
@@ -191,6 +196,48 @@ class GitWorkspace:
         )
         return result.returncode == 0
 
+    def _signature(
+        self,
+        *,
+        tree: str,
+        parents: str,
+        title: str,
+        revision: str,
+        issue: str,
+        branch: str,
+    ) -> str:
+        payload = revision_of(
+            {
+                "branch": branch,
+                "issue": issue,
+                "parents": parents,
+                "revision": revision,
+                "title": title,
+                "tree": tree,
+            }
+        )
+        return hmac.new(
+            self._signing_key.reveal().encode("utf-8"),
+            payload.encode("utf-8"),
+            "sha256",
+        ).hexdigest()
+
+    def _attributable(self, *, body: str, tree: str, parents: str, branch: str) -> bool:
+        revision = _REVISION_TRAILER.search(body)
+        issue = _ISSUE_TRAILER.search(body)
+        signature = _SIGNATURE_TRAILER.search(body)
+        if revision is None or issue is None or signature is None:
+            return False
+        expected = self._signature(
+            tree=tree,
+            parents=parents,
+            title=body.partition("\n")[0],
+            revision=revision.group(1),
+            issue=issue.group(1),
+            branch=branch,
+        )
+        return hmac.compare_digest(signature.group(1), expected)
+
     def check_branch_authors(
         self,
         repository: Path,
@@ -199,22 +246,34 @@ class GitWorkspace:
         default_branch: str,
         deadline: float,
     ) -> None:
-        """Deny a branch carrying any commit authored by another identity."""
+        """Deny a branch carrying any commit not attributable to the Developer App.
+
+        Author name and email are forgeable by anyone who can push, so they are
+        only the first check. Every commit must also carry the supervisor's HMAC
+        attestation over its tree, parent, title, revision, issue and branch,
+        keyed with the App private key that never leaves the supervisor.
+        """
         result = self._git(
-            [
-                "log",
-                "--format=%an%x00%ae",
-                f"origin/{default_branch}..refs/remotes/origin/{branch}",
-            ],
+            ["rev-list", f"origin/{default_branch}..refs/remotes/origin/{branch}"],
             cwd=repository,
             deadline=deadline,
         )
-        for line in result.stdout.splitlines():
-            if not line:
-                continue
-            name, _, email = line.partition("\0")
+        for commit in result.stdout.split():
+            detail = self._git(
+                ["show", "-s", "--format=%an%x00%ae%x00%T%x00%P%x00%B", commit],
+                cwd=repository,
+                deadline=deadline,
+            ).stdout
+            parts = detail.split("\0", 4)
+            if len(parts) != 5:  # pragma: no cover - git's format always emits five fields
+                raise GitError("git returned a malformed commit")
+            name, email, tree, parents, body = parts
             if name != self._bot_login or email != self._bot_email:
                 raise DeniedError("the branch carries a commit by another author")
+            if not self._attributable(body=body, tree=tree, parents=parents, branch=branch):
+                raise DeniedError(
+                    "the branch carries a commit that is not attributable to the Developer App"
+                )
 
     def branch_revision(self, repository: Path, *, branch: str, deadline: float) -> str | None:
         """Return the revision trailer of the remote branch head, if any."""
@@ -230,9 +289,56 @@ class GitWorkspace:
         target = f"refs/remotes/origin/{branch}" if remote else "HEAD"
         self._git(["checkout", "-B", branch, target], cwd=repository, deadline=deadline)
 
-    def _overlay_patch(self, repository: Path, *, base: str, deadline: float) -> None:
+    def _index_entry_mode(self, repository: Path, path: str, *, deadline: float) -> str | None:
+        """Return the index mode of the exact ``path``, or ``None`` when absent or a tree."""
+        result = self._git(
+            ["ls-files", "--stage", "-z", "--", f":(literal){path}"],
+            cwd=repository,
+            deadline=deadline,
+        )
+        for entry in result.stdout.split("\0"):
+            meta, separator, entry_path = entry.partition("\t")
+            if separator and entry_path == path:
+                return meta.split(" ", 1)[0]
+        return None
+
+    def _index_has_path(self, repository: Path, path: str, *, deadline: float) -> bool:
+        """Return whether the index holds ``path`` itself or any path under it."""
+        result = self._git(
+            ["ls-files", "-z", "--", f":(literal){path}"],
+            cwd=repository,
+            deadline=deadline,
+        )
+        return bool(result.stdout.strip("\0"))
+
+    def _clear_conflicts(self, repository: Path, path: str, *, deadline: float) -> None:
+        """Remove index entries that would collide with writing ``path`` as a file.
+
+        A branch may hold a file where the patch now has a directory (an ancestor
+        of ``path``), or a directory where the patch now has a file (``path``
+        itself and its descendants). Both must be removed before restoring the
+        patch result.
+        """
+        parts = path.split("/")
+        for index in range(1, len(parts)):
+            ancestor = "/".join(parts[:index])
+            if self._index_entry_mode(repository, ancestor, deadline=deadline) is not None:
+                self._git(
+                    ["rm", "-f", "--", f":(literal){ancestor}"],
+                    cwd=repository,
+                    deadline=deadline,
+                )
+        if self._index_has_path(repository, path, deadline=deadline):
+            self._git(
+                ["rm", "-r", "-f", "--", f":(literal){path}"],
+                cwd=repository,
+                deadline=deadline,
+            )
+
+    def _overlay_patch(
+        self, repository: Path, *, base: str, new_tree: str, deadline: float
+    ) -> None:
         """Stage the patch's result over the branch while keeping its other paths."""
-        new_tree = self._git(["write-tree"], cwd=repository, deadline=deadline).stdout.strip()
         self._git(["read-tree", "--reset", "-u", "HEAD"], cwd=repository, deadline=deadline)
         changed = self._git(
             ["diff-tree", "-r", "--no-renames", "--name-status", "-z", base, new_tree],
@@ -241,27 +347,28 @@ class GitWorkspace:
         ).stdout
         entries = changed.split("\0")
         for status, path in zip(entries[0::2], entries[1::2], strict=False):
-            literal = f":(literal){path}"
             if status == "D":
-                self._git(
-                    ["rm", "-f", "--ignore-unmatch", "--", literal],
-                    cwd=repository,
-                    deadline=deadline,
-                )
-            else:
-                self._git(
-                    [
-                        "restore",
-                        "--source",
-                        new_tree,
-                        "--staged",
-                        "--worktree",
-                        "--",
-                        literal,
-                    ],
-                    cwd=repository,
-                    deadline=deadline,
-                )
+                if self._index_entry_mode(repository, path, deadline=deadline) is not None:
+                    self._git(
+                        ["rm", "-f", "--", f":(literal){path}"],
+                        cwd=repository,
+                        deadline=deadline,
+                    )
+                continue
+            self._clear_conflicts(repository, path, deadline=deadline)
+            self._git(
+                [
+                    "restore",
+                    "--source",
+                    new_tree,
+                    "--staged",
+                    "--worktree",
+                    "--",
+                    f":(literal){path}",
+                ],
+                cwd=repository,
+                deadline=deadline,
+            )
 
     def apply_and_commit(self, repository: Path, *, spec: CommitSpec, deadline: float) -> None:
         """Check and apply ``spec.patch`` against its base, then commit it as the App.
@@ -289,7 +396,8 @@ class GitWorkspace:
             input_text=spec.patch,
         )
         self._git(["add", "-A"], cwd=repository, deadline=deadline)
-        self._overlay_patch(repository, base=spec.base, deadline=deadline)
+        new_tree = self._git(["write-tree"], cwd=repository, deadline=deadline).stdout.strip()
+        self._overlay_patch(repository, base=spec.base, new_tree=new_tree, deadline=deadline)
         staged = self._git(
             ["diff", "--cached", "--quiet"],
             cwd=repository,
@@ -300,6 +408,16 @@ class GitWorkspace:
             raise ArtifactError("the patch changes nothing")
         if staged.returncode != 1:
             raise GitError("git could not inspect the staged changes")
+        tree = self._git(["write-tree"], cwd=repository, deadline=deadline).stdout.strip()
+        parent = self._git(["rev-parse", "HEAD"], cwd=repository, deadline=deadline).stdout.strip()
+        signature = self._signature(
+            tree=tree,
+            parents=parent,
+            title=spec.title,
+            revision=spec.revision,
+            issue=spec.issue,
+            branch=spec.branch,
+        )
         self._git(
             [
                 "-c",
@@ -308,10 +426,15 @@ class GitWorkspace:
                 f"user.email={self._bot_email}",
                 "commit",
                 "--no-gpg-sign",
+                "--cleanup=verbatim",
                 "-m",
                 spec.title,
                 "-m",
-                f"Greenhouses-Revision: {spec.revision}\nGreenhouses-Issue: #{spec.issue}",
+                (
+                    f"Greenhouses-Revision: {spec.revision}\n"
+                    f"Greenhouses-Issue: #{spec.issue}\n"
+                    f"Greenhouses-Signature: {signature}"
+                ),
             ],
             cwd=repository,
             deadline=deadline,

@@ -183,7 +183,9 @@ Limitations of the OpenHands executor:
 - The workspace directory is a path on the OpenHands host, not the Greenhouses
   host. It must be an absolute POSIX path; `/workspace` is the default and the
   operator can set `openhands_workspace_dir` to another absolute path that the
-  server can use.
+  server can use. Because the implement scan clones the repository on the
+  Greenhouses host, `greenhouses implement scan` rejects the OpenHands executor
+  until the clone can be placed in the conversation's workspace.
 - The polling interval is a fixed one-second constant while a conversation is
   running; there is no per-run polling configuration.
 - `stop` is one best-effort `/interrupt` request with no retry; a failed stop is
@@ -493,7 +495,10 @@ where:
 
 A label is not approval, an approval for an older revision is not approval, and
 an issue without a valid approval ends the run `denied` before an executor starts
-or anything is written.
+or anything is written. A denied result is not cached across a change to the
+issue's approval comments: adding, editing or removing an `/approve` command
+changes the scan occurrence, so the next scan rechecks approval, while an
+unchanged approval keeps the same occurrence and remains idempotent.
 
 ### Developer App permissions
 
@@ -520,10 +525,13 @@ environment.
 
 The implement scan uses the same validated TOML keys as the triage and review
 scans: `repository`, `app_id`, `private_key_path`, `state_path`, `executor`,
-`executor_command`, `executor_env`, `executor_timeout_seconds`, the optional
-OpenHands keys, and an optional `workspace_dir` where the credential-free
-execution clones are created. Unknown keys and executor-specific keys for the
-other executor are rejected with the key named.
+`executor_command`, `executor_env`, `executor_timeout_seconds`, and an optional
+`workspace_dir` where the credential-free execution clones are created. Unknown
+keys and executor-specific keys for the other executor are rejected with the key
+named. The OpenHands executor is not supported for implement scans and is
+rejected at scan time: the credential-free clone lives on the Greenhouses host,
+outside the conversation's `openhands_workspace_dir` on the OpenHands host, so
+the execution could not reach the repository it is instructed to modify.
 
 ```toml
 repository = "owner/name"
@@ -595,10 +603,14 @@ HTTPS origin (`https://github.com/<owner>/<name>.git`); URLs with userinfo,
 non-TLS schemes or any other host or path are rejected before a token-bearing
 git command runs, and local test remotes never receive the token. It never
 pushes to the default branch, never force-pushes, never merges and never changes
-repository settings. A branch
-carrying a commit by any author other than the Developer App ends the run
-`denied`. A run that failed after pushing leaves the branch and the next approved
-run reuses it.
+repository settings. Every supervisor commit carries a `Greenhouses-Signature`
+HMAC over its tree, parent, title, revision, issue and branch, keyed with the App
+private key that never leaves the supervisor. Author name and email are
+forgeable by anyone who can push, so a branch carrying a commit by another author
+or without a valid App attestation ends the run `denied`. A newer revision
+reconciles file and directory path changes over the existing branch instead of
+failing on an ancestor/descendant collision. A run that failed after pushing
+leaves the branch and the next approved run reuses it.
 
 The pull request body contains the execution's report and links the issue with
 `Closes #<number>`, followed by the hidden marker

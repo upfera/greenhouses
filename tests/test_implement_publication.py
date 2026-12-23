@@ -214,7 +214,7 @@ def test_foreign_author_branch_is_denied(tmp_path: Path) -> None:
     assert _commit_count(origin, "greenhouses/issue-1") == 2
 
 
-def test_bot_branch_without_trailer_is_reused(tmp_path: Path) -> None:
+def test_foreign_commit_with_the_app_name_and_email_is_denied(tmp_path: Path) -> None:
     fake, origin = _approved(tmp_path)
     commit_on_branch(
         origin,
@@ -224,10 +224,14 @@ def test_bot_branch_without_trailer_is_reused(tmp_path: Path) -> None:
         name="developer-app[bot]",
         email="12345+developer-app[bot]@users.noreply.github.com",
     )
-    provider = make_provider(tmp_path, fake, origin)
+    recorder = Recorder()
+    provider = make_provider(tmp_path, fake, origin, runner=recorder)
     item = provider.read(WorkItemRef("1"))
-    assert provider.publish(publication(item, provider), timeout=20.0).result == "created"
-    assert _commit_count(origin, "greenhouses/issue-1") == 3
+    with pytest.raises(DeniedError, match="not attributable"):
+        provider.publish(publication(item, provider), timeout=20.0)
+    assert not _api_writes(fake)
+    assert not command_index(recorder, "push")
+    assert _commit_count(origin, "greenhouses/issue-1") == 2
 
 
 def test_patch_that_does_not_apply_fails_without_pushing(tmp_path: Path) -> None:
@@ -419,3 +423,79 @@ def test_newer_revision_overcomes_overlapping_changes(tmp_path: Path) -> None:
         ["ls-tree", "-r", "--name-only", "refs/heads/greenhouses/issue-1"], cwd=origin
     ).splitlines()
     assert "README.md" not in tree and "one.txt" in tree
+
+
+@pytest.mark.parametrize(
+    ("first_path", "first_content", "second_path", "second_content", "expected"),
+    [
+        ("tools", "tool\n", "tools/worker.py", "worker\n", ["README.md", "tools/worker.py"]),
+        ("tools/worker.py", "worker\n", "tools", "tool\n", ["README.md", "tools"]),
+    ],
+    ids=["file-to-directory", "directory-to-file"],
+)
+def test_newer_revision_reconciles_ancestor_and_descendant_path_changes(
+    tmp_path: Path,
+    first_path: str,
+    first_content: str,
+    second_path: str,
+    second_content: str,
+    expected: list[str],
+) -> None:
+    fake, origin = _approved(tmp_path)
+    provider = make_provider(tmp_path, fake, origin)
+    item = provider.read(WorkItemRef("1"))
+    first = publication(
+        item,
+        provider,
+        patch=patch_for(first_path, first_content),
+    )
+    assert provider.publish(first, timeout=20.0).result == "created"
+    fake.edit_issue(1, body="Do it differently.")
+    new_revision = issue_revision(title="Issue", body="Do it differently.")
+    approve(fake, 1, new_revision, author="maintainer", permission="admin")
+    updated_item = provider.read(WorkItemRef("1"))
+    second = publication(
+        updated_item,
+        provider,
+        fence=2,
+        title="fix: reconcile the layout",
+        patch=patch_for(second_path, second_content),
+    )
+    assert provider.publish(second, timeout=20.0).result == "updated"
+    assert len(fake.pulls) == 1
+    assert _commit_count(origin, "greenhouses/issue-1") == 3
+    tree = git(
+        ["ls-tree", "-r", "--name-only", "refs/heads/greenhouses/issue-1"], cwd=origin
+    ).splitlines()
+    assert sorted(tree) == expected
+    assert git(["show", f"refs/heads/greenhouses/issue-1:{second_path}"], cwd=origin) == (
+        second_content
+    )
+
+
+def test_newer_revision_tolerates_deleting_a_path_the_branch_lacks(tmp_path: Path) -> None:
+    fake, origin = _approved(tmp_path)
+    provider = make_provider(tmp_path, fake, origin)
+    item = provider.read(WorkItemRef("1"))
+    first = publication(
+        item,
+        provider,
+        patch=patch_for("one.txt", "one\n") + _deletion_section("README.md", "base\n"),
+    )
+    assert provider.publish(first, timeout=20.0).result == "created"
+    fake.edit_issue(1, body="Do it again.")
+    new_revision = issue_revision(title="Issue", body="Do it again.")
+    approve(fake, 1, new_revision, author="maintainer", permission="admin")
+    updated_item = provider.read(WorkItemRef("1"))
+    second = publication(
+        updated_item,
+        provider,
+        fence=2,
+        title="fix: update the branch",
+        patch=patch_for("two.txt", "two\n") + _deletion_section("README.md", "base\n"),
+    )
+    assert provider.publish(second, timeout=20.0).result == "updated"
+    tree = git(
+        ["ls-tree", "-r", "--name-only", "refs/heads/greenhouses/issue-1"], cwd=origin
+    ).splitlines()
+    assert sorted(tree) == ["one.txt", "two.txt"]

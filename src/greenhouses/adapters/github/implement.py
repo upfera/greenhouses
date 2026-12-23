@@ -12,6 +12,7 @@ branch.
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 import time
@@ -31,6 +32,7 @@ from greenhouses.core import (
     WorkItem,
     WorkItemRef,
     is_format_patch,
+    revision_of,
     touches_prefix,
     valid_title,
 )
@@ -136,6 +138,7 @@ class ImplementProvider(GitHubProvider):
                 app_id=self._app_id,
                 timeout=self._git_timeout,
                 runner=runner,
+                signing_key=self._private_key,
             )
         return self._tools
 
@@ -200,6 +203,40 @@ class ImplementProvider(GitHubProvider):
         deadline = time.monotonic() + self._timeout
         self._require_approval(reference, item.revision, deadline=deadline)
         return item
+
+    def approval_occurrence(self, reference: WorkItemRef) -> str:
+        """Return a stable fingerprint of the issue's approval commands, or ``""``.
+
+        A revision does not change when someone adds or edits a comment, so the
+        scan uses this fingerprint as the occurrence identity of a run after a
+        denied result. The same approval comments keep the same occurrence, so a
+        repeat scan stays idempotent; a new or edited approval changes it, so the
+        next scan checks approval again.
+        """
+        deadline = time.monotonic() + self._timeout
+        cache: dict[str, bool] = {}
+        canonical: dict[str, str] = {"reference": reference.id}
+        count = 0
+        for comment in self._comments(reference, deadline=deadline):
+            body = comment.get("body")
+            if not isinstance(body, str) or not body.strip().startswith("/approve"):
+                continue
+            login = _login(comment)
+            if login is None or login == self._bot_login:
+                continue
+            fields = [
+                str(comment.get("id", "")),
+                body,
+                str(comment.get("created_at", "")),
+                str(comment.get("updated_at", "")),
+                login,
+                "1" if self._login_has_write(login, deadline=deadline, cache=cache) else "0",
+            ]
+            canonical[f"comment-{count}"] = json.dumps(fields, separators=(",", ":"))
+            count += 1
+        if count == 0:
+            return ""
+        return revision_of(canonical)
 
     def prepare_workspace(self, reference: WorkItemRef) -> Path:
         """Clone a fresh credential-free execution workspace for ``reference``."""

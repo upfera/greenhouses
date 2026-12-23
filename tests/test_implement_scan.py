@@ -178,6 +178,50 @@ def test_scan_implement_publishes_repeats_and_updates_one_pr(tmp_path: Path) -> 
     assert int(git(["rev-list", "--count", "refs/heads/greenhouses/issue-1"], cwd=origin)) == 3
 
 
+def test_scan_before_approval_then_approval_implements(tmp_path: Path) -> None:
+    fake, revision = _issue_fake()
+    fake.add_comment(1, author="maintainer", body="just a note", permission="write")
+    fake.add_comment(
+        1,
+        author=fake.bot_login,
+        body=f"/approve {revision[:12]}",
+        permission="admin",
+    )
+    origin = make_remote(tmp_path)
+    config = make_config(tmp_path, fake)
+    workspace = tmp_path / "ws"
+    first_executor = FakeExecutor()
+    first = _scan(config, fake, origin, first_executor, workspace_root=workspace)
+    assert [(line.reference, line.outcome, line.action) for line in first] == [
+        ("1", "denied", None)
+    ]
+    assert first_executor.requests == []
+    assert not _api_writes(fake)
+    second_executor = FakeExecutor()
+    second = _scan(config, fake, origin, second_executor, workspace_root=workspace)
+    assert [(line.reference, line.outcome, line.action) for line in second] == [
+        ("1", "denied", None)
+    ]
+    assert second_executor.requests == []
+    assert not _api_writes(fake)
+    approve(fake, 1, revision)
+    third_executor = FakeExecutor()
+    third = _scan(config, fake, origin, third_executor, workspace_root=workspace)
+    assert [(line.reference, line.outcome, line.action) for line in third] == [
+        ("1", "published", "created")
+    ]
+    assert len(third_executor.requests) == 1
+    assert len(fake.pulls) == 1
+    writes = len(_api_writes(fake))
+    fourth_executor = FakeExecutor()
+    fourth = _scan(config, fake, origin, fourth_executor, workspace_root=workspace)
+    assert [(line.reference, line.outcome, line.action) for line in fourth] == [
+        ("1", "published", "existing")
+    ]
+    assert fourth_executor.requests == []
+    assert len(_api_writes(fake)) == writes
+
+
 def test_scan_implement_action_lookup_failure_reports_existing(tmp_path: Path) -> None:
     fake, revision = _issue_fake()
     approve(fake, 1, revision)

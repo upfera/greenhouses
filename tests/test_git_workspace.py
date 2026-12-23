@@ -51,6 +51,7 @@ def _workspace(runner: CommandRunner) -> GitWorkspace:
         trusted_origin="https://example.invalid/repo.git",
         bot_login="app[bot]",
         app_id="7",
+        signing_key=checked_secret("signing-key-value"),
         runner=runner,
     )
 
@@ -75,15 +76,21 @@ def test_default_branch_reports_failures(tmp_path: Path) -> None:
         )
 
 
-def test_check_branch_authors_ignores_blank_lines_and_denies_foreign(tmp_path: Path) -> None:
-    runner = Scripted([_ok("\napp[bot]\x007+app[bot]@users.noreply.github.com\n\n")])
-    _workspace(runner).check_branch_authors(
+def _detail(name: str, email: str, body: str) -> CommandResult:
+    return _ok(f"{name}\0{email}\0tree\0parent\0{body}")
+
+
+def test_check_branch_authors_denies_foreign_and_unattributed_commits(tmp_path: Path) -> None:
+    blank = _workspace(Scripted([_ok("\n")]))
+    blank.check_branch_authors(
         tmp_path,
         branch="greenhouses/issue-1",
         default_branch="main",
         deadline=time.monotonic() + 5,
     )
-    foreign = _workspace(Scripted([_ok("Someone\x00someone@example.com\n")]))
+    foreign = _workspace(
+        Scripted([_ok("abc\n"), _detail("Someone", "someone@example.com", "feat: forged")])
+    )
     with pytest.raises(DeniedError, match="another author"):
         foreign.check_branch_authors(
             tmp_path,
@@ -91,9 +98,56 @@ def test_check_branch_authors_ignores_blank_lines_and_denies_foreign(tmp_path: P
             default_branch="main",
             deadline=time.monotonic() + 5,
         )
-    wrong_email = _workspace(Scripted([_ok("app[bot]\x00other@example.com\n")]))
+    wrong_email = _workspace(
+        Scripted(
+            [
+                _ok("abc\n"),
+                _detail("app[bot]", "other@example.com", "feat: forged"),
+            ]
+        )
+    )
     with pytest.raises(DeniedError, match="another author"):
         wrong_email.check_branch_authors(
+            tmp_path,
+            branch="greenhouses/issue-1",
+            default_branch="main",
+            deadline=time.monotonic() + 5,
+        )
+    missing = _workspace(
+        Scripted(
+            [
+                _ok("abc\n"),
+                _detail(
+                    "app[bot]",
+                    "7+app[bot]@users.noreply.github.com",
+                    "feat: x\n\nGreenhouses-Revision: rev\nGreenhouses-Issue: #1",
+                ),
+            ]
+        )
+    )
+    with pytest.raises(DeniedError, match="not attributable"):
+        missing.check_branch_authors(
+            tmp_path,
+            branch="greenhouses/issue-1",
+            default_branch="main",
+            deadline=time.monotonic() + 5,
+        )
+    forged = _workspace(
+        Scripted(
+            [
+                _ok("abc\n"),
+                _detail(
+                    "app[bot]",
+                    "7+app[bot]@users.noreply.github.com",
+                    "feat: x\n\nGreenhouses-Revision: rev\nGreenhouses-Issue: #1\n"
+                    + "Greenhouses-Signature: "
+                    + "0" * 64,
+                ),
+            ]
+        )
+    )
+    with pytest.raises(DeniedError, match="not attributable"):
+        forged.check_branch_authors(
             tmp_path,
             branch="greenhouses/issue-1",
             default_branch="main",
@@ -193,6 +247,7 @@ def test_token_is_attached_only_to_the_trusted_https_origin(tmp_path: Path) -> N
         trusted_origin=_TRUSTED,
         bot_login="app[bot]",
         app_id="7",
+        signing_key=checked_secret("signing-key-value"),
         runner=trusted_runner,
     )
     trusted.clone(tmp_path / "trusted", token=token, deadline=deadline)
@@ -206,6 +261,7 @@ def test_token_is_attached_only_to_the_trusted_https_origin(tmp_path: Path) -> N
         trusted_origin=_TRUSTED,
         bot_login="app[bot]",
         app_id="7",
+        signing_key=checked_secret("signing-key-value"),
         runner=local_runner,
     )
     local.clone(tmp_path / "local", token=token, deadline=deadline)

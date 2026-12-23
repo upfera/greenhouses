@@ -81,3 +81,20 @@ def test_main_implement_bad_config_exits_two(
     path = _write(tmp_path, toml_text({**BASE_CONFIG, "surprise": 1}))
     assert cli.main(["implement", "scan", "--config", str(path)]) == 2
     assert "surprise" in capsys.readouterr().err
+
+
+def test_scan_implement_rejects_an_openhands_configuration(tmp_path: Path) -> None:
+    config = cli.TriageConfig(
+        repository="owner/repo",
+        app_id="12345",
+        private_key_path=str(tmp_path / "missing.pem"),
+        state_path=str(tmp_path / "state.sqlite3"),
+        executor_command=(),
+        executor_timeout_seconds=5.0,
+        executor_env=(),
+        executor="openhands",
+        openhands_url="https://openhands.example",
+        openhands_api_key_path="/etc/greenhouses/openhands.key",
+    )
+    with pytest.raises(ValueError, match="openhands"):
+        cli.scan_implement(config)
