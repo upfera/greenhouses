@@ -291,6 +291,12 @@ class InMemoryRunStateStore:
         with self._lock:
             return self._sequences.get(item)
 
+    def records(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
+        with self._lock:
+            return tuple(
+                record for record in self._records.values() if record.trigger.reference == item
+            )
+
     def unfinished(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
         with self._lock:
             return tuple(

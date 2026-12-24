@@ -140,6 +140,10 @@ def test_in_memory_run_state_store_round_trip() -> None:
     store.begin(trigger)
     store.finalize(trigger.key, finalization)
     assert store.get(trigger.key) == finalization
+    records = store.records(_ITEM.reference)
+    assert len(records) == 1
+    assert records[0].trigger == trigger
+    assert records[0].finalization == finalization
 
 
 def test_echo_role_builds_the_request_and_validates_a_match() -> None:

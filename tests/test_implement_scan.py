@@ -486,6 +486,36 @@ def test_scan_implement_caps_attempts_and_reports_exhausted(tmp_path: Path) -> N
     assert len(_api_writes(fake)) == writes
 
 
+def test_scan_implement_new_approval_does_not_reset_the_attempt_cap(tmp_path: Path) -> None:
+    fake, revision = _issue_fake()
+    approve(fake, 1, revision)
+    origin = make_remote(tmp_path)
+    config = make_config(tmp_path, fake)
+    workspace = tmp_path / "ws"
+    bad_patch = patch_for(".github/workflows/ci.yml", "x\n")
+    artifact_text = implement_artifact_text("1", revision, title="feat: valid", patch=bad_patch)
+    for _ in range(3):
+        lines = _scan(
+            config,
+            fake,
+            origin,
+            FakeExecutor(artifacts={"1": artifact_text}),
+            workspace_root=workspace,
+        )
+        assert [(line.reference, line.outcome, line.action) for line in lines] == [
+            ("1", "failed", None)
+        ]
+    writes = len(_api_writes(fake))
+    approve(fake, 1, revision)
+    extra = FakeExecutor(artifacts={"1": artifact_text})
+    lines = _scan(config, fake, origin, extra, workspace_root=workspace)
+    assert [(line.reference, line.outcome, line.action) for line in lines] == [
+        ("1", "exhausted", "ArtifactError")
+    ]
+    assert extra.requests == []
+    assert len(_api_writes(fake)) == writes
+
+
 def test_scan_implement_failure_removes_the_execution_clone(tmp_path: Path) -> None:
     fake, revision = _issue_fake()
     approve(fake, 1, revision)

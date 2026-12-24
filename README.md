@@ -568,7 +568,8 @@ approval for a newer issue revision adds a commit to the existing branch and
 updates the same pull request rather than opening a second one. Retries for one
 item revision are capped at three attempts; once the cap is reached no further
 execution starts and the item is reported as `exhausted` with the last failure
-type.
+type. Failures are counted across every approval occurrence for the revision, so
+posting another `/approve` command for the same revision does not reset the cap.
 
 ### Implement artifact
 
