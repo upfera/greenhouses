@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import signal
 import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import IO, Final, cast
 
 from greenhouses.core import ExecutionError, ExecutionRequest, ExecutorStatus
@@ -162,3 +164,53 @@ class ProcessExecutor:
 
     def stop(self, handle: str) -> None:
         return None
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """One command's exit code and captured output."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+class ProcessError(Exception):
+    """A command the process owner could not complete."""
+
+
+def run_command(
+    argv: Sequence[str],
+    *,
+    timeout: float,
+    cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    input_text: str | None = None,
+) -> CommandResult:
+    """Run one command with a bounded timeout and return its result.
+
+    This is the generic command path supervisors use for their own git work; it
+    takes the environment explicitly rather than inheriting the parent's, so a
+    caller controls exactly what reaches the child.
+    """
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("a command needs a finite positive timeout")
+    process = subprocess.Popen(  # noqa: S603 - the caller configures the command
+        list(argv),
+        stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=None if cwd is None else str(cwd),
+        env=None if env is None else dict(env),
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(input_text, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.kill()
+        process.wait()
+        raise ProcessError("the command timed out") from None
+    return CommandResult(process.returncode, stdout or "", stderr or "")

@@ -20,7 +20,13 @@ from typing import Final
 from urllib.parse import urlsplit
 
 from greenhouses.adapters import http
-from greenhouses.adapters.github import GitHubProvider, HttpRequest, ReviewProvider
+from greenhouses.adapters.github import (
+    CommandRunner,
+    GitHubProvider,
+    HttpRequest,
+    ImplementProvider,
+    ReviewProvider,
+)
 from greenhouses.adapters.openhands import DEFAULT_WORKSPACE_DIR, OpenHandsExecutor
 from greenhouses.adapters.process import ProcessExecutor
 from greenhouses.adapters.sqlite import SQLiteStore
@@ -38,31 +44,17 @@ from greenhouses.core import (
     scan_trigger,
 )
 from greenhouses.fakes import InMemoryArtifactStore, sample_ports, sample_work_item
+from greenhouses.roles.implement import ROLE as IMPLEMENT_ROLE
+from greenhouses.roles.implement import ImplementRole
 from greenhouses.roles.review import ROLE as REVIEW_ROLE
 from greenhouses.roles.review import ReviewRole
 from greenhouses.roles.triage import ROLE as TRIAGE_ROLE
 from greenhouses.roles.triage import TriageRole
-from greenhouses.runtime import run
+from greenhouses.runtime import retryable_scan_trigger, run
 
 _USAGE: Final = (
     "usage: greenhouses run | greenhouses triage scan --config <path> | "
-    "greenhouses review scan --config <path>"
-)
-_CONFIG_KEYS: Final = frozenset(
-    {
-        "repository",
-        "app_id",
-        "private_key_path",
-        "state_path",
-        "executor",
-        "executor_command",
-        "executor_timeout_seconds",
-        "executor_env",
-        "openhands_url",
-        "openhands_api_key_path",
-        "openhands_request_timeout_seconds",
-        "openhands_workspace_dir",
-    }
+    "greenhouses review scan --config <path> | greenhouses implement scan --config <path>"
 )
 _EXECUTORS: Final = frozenset({"process", "openhands"})
 _BASE_KEYS: Final = frozenset(
@@ -84,6 +76,9 @@ _OPENHANDS_ONLY_KEYS: Final = frozenset(
     }
 )
 _OPENHANDS_REQUIRED_KEYS: Final = frozenset({"openhands_url", "openhands_api_key_path"})
+_CONFIG_KEYS: Final = (
+    _BASE_KEYS | _PROCESS_ONLY_KEYS | _OPENHANDS_ONLY_KEYS | {"executor", "workspace_dir"}
+)
 
 
 @dataclass(frozen=True)
@@ -102,9 +97,11 @@ class TriageConfig:
     openhands_api_key_path: str | None = None
     openhands_request_timeout_seconds: float | None = None
     openhands_workspace_dir: str | None = None
+    workspace_dir: str | None = None
 
 
 ReviewConfig = TriageConfig
+ImplementConfig = TriageConfig
 
 
 @dataclass(frozen=True)
@@ -250,12 +247,12 @@ def load_config(path: str | Path) -> TriageConfig:
         openhands_api_key_path=openhands_key_path,
         openhands_request_timeout_seconds=openhands_request_timeout,
         openhands_workspace_dir=openhands_workspace_dir,
+        workspace_dir=_optional_string(data, "workspace_dir"),
     )
 
 
-def load_review_config(path: str | Path) -> ReviewConfig:
-    """Read and validate one review scan configuration."""
-    return load_config(path)
+load_review_config = load_config
+load_implement_config = load_config
 
 
 def _resolve_executor(
@@ -459,6 +456,88 @@ def scan_review(
     return lines
 
 
+def scan_implement(  # noqa: PLR0913 - composition mirrors the other scan commands
+    config: ImplementConfig,
+    *,
+    http_request: HttpRequest | None = None,
+    executor: Executor | None = None,
+    clock: Clock | None = None,
+    git_runner: CommandRunner | None = None,
+    workspace_root: str | Path | None = None,
+    remote_url: str | None = None,
+) -> list[ScanLine]:
+    """Scan every open issue of the configured repository and implement approved ones."""
+    if executor is None and config.executor == "openhands":
+        raise ValueError("the openhands executor is not supported for implement scans")
+    private_key = checked_secret(Path(config.private_key_path).read_text(encoding="utf-8"))
+    request: HttpRequest = http.request if http_request is None else http_request
+    provider = ImplementProvider(
+        repository=config.repository,
+        app_id=config.app_id,
+        private_key=private_key,
+        request=request,
+        workspace_root=workspace_root if workspace_root is not None else config.workspace_dir,
+        git_runner=git_runner,
+        remote_url=remote_url,
+    )
+    token = provider.authenticate()
+    redactor = Redactor([token])
+    supervisor = SupervisorCredential(
+        name="github-app",
+        value=private_key,
+        path=config.private_key_path,
+        identities={IMPLEMENT_ROLE: provider.bot_login},
+    )
+    store = SQLiteStore(config.state_path)
+    resolved_clock: Clock = _SystemClock() if clock is None else clock
+    if executor is not None:
+        resolved_executor = executor
+    else:
+        resolved_executor = _resolve_executor(
+            config,
+            request=request,
+            private_key=private_key,
+            token=token,
+            redactor=redactor,
+            clock=clock,
+        )
+    budget = config.executor_timeout_seconds + 1.0
+    run_config = RunConfig(supervisor=supervisor, lease_duration=budget + 60.0)
+    artifacts = InMemoryArtifactStore()
+    role = ImplementRole(workspace=provider.workspace_path)
+    lines: list[ScanLine] = []
+    for item in provider.list_open_issues():
+        retry = retryable_scan_trigger(item, store, provider.approval_occurrence)
+        if retry.trigger is None:
+            lines.append(ScanLine(item.reference.id, "exhausted", retry.detail))
+            continue
+        ports = Ports(
+            source=provider,
+            role=role,
+            executor=resolved_executor,
+            artifacts=artifacts,
+            runs=store,
+            publisher=provider,
+            clock=resolved_clock,
+            leases=store,
+        )
+        try:
+            finalization = run(retry.trigger, ports, budget, config=run_config, redactor=redactor)
+            if finalization is None:  # pragma: no cover - an unfinished duplicate is not final
+                lines.append(ScanLine(item.reference.id, Outcome.FAILED.value))
+                continue
+            action: str | None = None
+            if finalization.outcome is Outcome.PUBLISHED:
+                try:
+                    action = provider.implement_action(item)
+                except Exception:  # noqa: BLE001 - outcome reporting must not abort the scan
+                    action = "existing"
+            lines.append(ScanLine(item.reference.id, finalization.outcome.value, action))
+        finally:
+            provider.release_workspace(item.reference)
+    return lines
+
+
 def summarize(
     finalization: Finalization, run_id: str, redactor: Redactor | None = None
 ) -> dict[str, object]:
@@ -479,7 +558,7 @@ def summarize(
 
 
 def _config_spec(argv: Sequence[str]) -> tuple[str, str] | None:
-    for kind in ("triage", "review"):
+    for kind in ("triage", "review", "implement"):
         if len(argv) == 4 and list(argv[:3]) == [kind, "scan", "--config"]:
             return kind, argv[3]
         if len(argv) == 3 and list(argv[:2]) == [kind, "scan"] and argv[2].startswith("--config="):
@@ -507,6 +586,9 @@ def main(argv: Sequence[str]) -> int:
         if kind == "review":
             config = load_review_config(config_path)
             lines = scan_review(config)
+        elif kind == "implement":
+            config = load_implement_config(config_path)
+            lines = scan_implement(config)
         else:
             config = load_config(config_path)
             lines = scan_triage(config)
@@ -515,4 +597,4 @@ def main(argv: Sequence[str]) -> int:
         return 2
     for line in lines:
         print(line.render())
-    return 1 if any(line.outcome == Outcome.FAILED.value for line in lines) else 0
+    return 1 if any(line.outcome in {Outcome.FAILED.value, "exhausted"} for line in lines) else 0

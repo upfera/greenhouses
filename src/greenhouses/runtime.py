@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
@@ -28,6 +28,7 @@ from greenhouses.core import (
     ResultArtifact,
     RunConfig,
     RunState,
+    RunStateStore,
     SourceError,
     StaleError,
     SupersededError,
@@ -35,6 +36,7 @@ from greenhouses.core import (
     Trigger,
     TriggerSource,
     WorkItem,
+    WorkItemRef,
     advance,
     outcome_for,
     parse_artifact,
@@ -43,6 +45,7 @@ from greenhouses.core import (
 )
 
 EXECUTION_BUDGET: Final = 600.0
+MAX_SCAN_ATTEMPTS: Final = 3
 
 
 @dataclass
@@ -62,12 +65,8 @@ class _Run:
     def emit(self, line: str) -> None:
         """Emit one log line with the run's redactor applied, best-effort.
 
-        A log sink is not part of a run's outcome: a sink that raises must not
-        interrupt a step or the finalization, so its failure is swallowed here.
-        This matters most for the failure line emitted from inside the ``except``
-        handler below, where a second sink failure would otherwise escape before the
-        run is recorded, and for the success line emitted after the side effect,
-        where it would otherwise leave a published side effect without a record.
+        A sink failure must not escape a step or the finalization, nor hide the
+        record of a side effect.
         """
         try:
             self.ports.log.emit(self.redactor.redact(line))
@@ -101,10 +100,7 @@ def verify_reference(trigger: Trigger, item: WorkItem) -> None:
 def verify_revision(trigger: Trigger, item: WorkItem) -> None:
     """The checks shared by ``resolved`` and ``validated``: a mismatch ends ``stale``.
 
-    The item's revision must still describe its own content — a source that returns
-    changed content under the old revision field is rejected — and recomputing the
-    scan key from the item must match the trigger's key, so a run never publishes
-    newer content under a stale key.
+    The item's revision must describe its own content and recompute the trigger key.
     """
     if item.revision != revision_of(item.content):
         raise StaleError("the work item's revision does not describe its content")
@@ -113,6 +109,66 @@ def verify_revision(trigger: Trigger, item: WorkItem) -> None:
         and scan_trigger(item, occurrence=trigger.occurrence).key != trigger.key
     ):
         raise StaleError("the work item changed since it was scanned")
+
+
+@dataclass(frozen=True)
+class ScanRetry:
+    """The scan trigger to run next, or the exhaustion detail when the cap is reached."""
+
+    trigger: Trigger | None
+    detail: str | None = None
+
+
+def _failed_attempts(item: WorkItem, runs: RunStateStore) -> tuple[int, str | None]:
+    failures = 0
+    detail: str | None = None
+    for record in runs.records(item.reference):
+        if record.trigger.source is not TriggerSource.SCAN:
+            continue
+        if scan_trigger(item, occurrence=record.trigger.occurrence).key != record.trigger.key:
+            continue
+        finalization = record.finalization
+        if finalization is None or finalization.outcome is not Outcome.FAILED:
+            continue
+        failures += 1
+        detail = finalization.detail or detail
+    return failures, detail
+
+
+def retryable_scan_trigger(
+    item: WorkItem,
+    runs: RunStateStore,
+    occurrence_of: Callable[[WorkItemRef], str],
+) -> ScanRetry:
+    """Return a fresh scan trigger for a denied or failed run, or the idempotent one.
+
+    A terminal ``denied`` or ``failed`` result is replayed with the current
+    approval occurrence for up to ``MAX_SCAN_ATTEMPTS`` attempts per item
+    revision; once the cap is reached no execution starts and the last failure
+    type is reported. Failures are counted across every approval occurrence for
+    the revision, so a new approval cannot reset the cap, while a denial still
+    lets the first valid approval run. A successful run keeps its key and an
+    unchanged denial keeps its occurrence.
+    """
+    trigger = scan_trigger(item)
+    record = runs.get(trigger.key)
+    if record is None or record.outcome not in {Outcome.DENIED, Outcome.FAILED}:
+        return ScanRetry(trigger)
+    occurrence = occurrence_of(item.reference)
+    if not occurrence:
+        return ScanRetry(trigger)
+    failures, detail = _failed_attempts(item, runs)
+    if failures >= MAX_SCAN_ATTEMPTS:
+        return ScanRetry(None, detail or "failed")
+    attempt = 0
+    while True:
+        suffix = "" if attempt == 0 else f":{attempt}"
+        candidate = scan_trigger(item, occurrence=f"{occurrence}{suffix}")
+        stored = runs.get(candidate.key)
+        if stored is not None and stored.outcome is Outcome.FAILED:
+            attempt += 1
+            continue
+        return ScanRetry(candidate)
 
 
 def configure(ports: Ports, item: WorkItem) -> ExecutionRequest:
@@ -209,12 +265,8 @@ def _check_configuration(ports: Ports, config: RunConfig) -> None:
 def _resolve_grants(run: _Run) -> dict[str, ExecutionGrant]:
     """Resolve exactly the declared grants; an undeclared or missing one denies the run.
 
-    The redactor is armed with each value as it is handed out, not only once every
-    grant resolved, so a value the store returned before a later grant fails is still
-    known to the redactor that redacts the run's record, summary and log lines. A
-    value shorter than ``MIN_SECRET_LENGTH`` is refused here, not only by the store,
-    because a value that short cannot be redacted safely and would corrupt the
-    redactor; it is denied before the grant is delivered or the redactor armed.
+    Each value is checked for ``MIN_SECRET_LENGTH`` and armed on the redactor as it
+    is handed out, so an earlier value is redacted even if a later grant fails.
     """
     undeclared = run.ports.role.requested_grants() - run.config.grants
     if undeclared:
@@ -372,12 +424,8 @@ def publish(
 def _redacted(redactor: Redactor, text: str | None) -> str | None:
     """Redact a run-visible detail string, leaving ``None`` unchanged.
 
-    ``detail`` holds an exception type name, which is run-visible output like any
-    other: a resolved value that happens to equal a type name (a credential value of
-    ``RuntimeError``, say) would otherwise be disclosed through the returned and
-    stored record even though the log line that carries it is redacted. Redacting it
-    here, before the finalization is built, closes that route the same way the grant
-    names and the log lines are closed.
+    A detail is a type name, which could equal a credential value, so it is redacted
+    before the finalization is built and returned.
     """
     return None if text is None else redactor.redact(text)
 

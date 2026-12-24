@@ -20,7 +20,9 @@ from greenhouses.core import (
     SecretValue,
     SupervisorCredential,
     Trigger,
+    WorkItem,
     event_trigger,
+    revision_of,
     scan_trigger,
 )
 from greenhouses.fakes import (
@@ -35,6 +37,7 @@ from greenhouses.fakes import (
     sample_artifact_text,
     sample_work_item,
 )
+from greenhouses.runtime import retryable_scan_trigger
 
 _MARKER: Final = "SECRET-MARKER-123"
 
@@ -206,3 +209,22 @@ def test_a_store_read_failure_with_an_unarmable_supervisor_value_denies() -> Non
     assert finalization.outcome is Outcome.DENIED
     assert finalization.detail == "DeniedError"
     assert store.get(trigger.key) is None
+
+
+def test_retry_counts_only_failures_of_the_same_revision() -> None:
+    item = sample_work_item()
+    store = InMemoryRunStateStore()
+    base = scan_trigger(item)
+    store.begin(base)
+    store.finalize(base.key, Finalization(Outcome.DENIED, (RunState.FINALIZED,)))
+    event = event_trigger(item.reference, 1)
+    store.begin(event)
+    store.finalize(event.key, Finalization(Outcome.FAILED, (RunState.FINALIZED,), "Ignored"))
+    other_content = {"other": "content"}
+    other = WorkItem(item.reference, revision_of(other_content), other_content)
+    older = scan_trigger(other, occurrence="approval")
+    store.begin(older)
+    store.finalize(older.key, Finalization(Outcome.FAILED, (RunState.FINALIZED,), "Older"))
+    store.begin(scan_trigger(item, occurrence="pending"))
+    retry = retryable_scan_trigger(item, store, lambda _: "approval")
+    assert retry.trigger == scan_trigger(item, occurrence="approval")

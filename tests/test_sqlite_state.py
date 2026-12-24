@@ -17,6 +17,7 @@ from greenhouses.adapters.sqlite import SQLiteStore
 from greenhouses.core import (
     Finalization,
     Outcome,
+    RunRecord,
     RunState,
     TransitionError,
     event_trigger,
@@ -50,6 +51,27 @@ def test_scan_occurrence_is_persisted_and_reconstructed(tmp_path: Path) -> None:
     reopened = SQLiteStore(path)
     assert reopened.begin(trigger) == (record, False)
     assert reopened.unfinished(trigger.reference) == (record,)
+
+
+def test_records_returns_finished_and_unfinished_runs_for_the_item(tmp_path: Path) -> None:
+    path = tmp_path / "runs.sqlite"
+    store = SQLiteStore(path)
+    item = sample_work_item()
+    first = scan_trigger(item)
+    second = scan_trigger(item, occurrence="fence-2")
+    other = event_trigger(item.reference, 1)
+    first_record, _ = store.begin(first)
+    second_record, _ = store.begin(second)
+    store.begin(other)
+    failed = Finalization(Outcome.FAILED, (RunState.FINALIZED,), "ExecutionError")
+    store.finalize(first.key, failed)
+    assert store.records(item.reference) == (
+        RunRecord(first, failed),
+        second_record,
+        RunRecord(other),
+    )
+    assert SQLiteStore(path).records(item.reference) == store.records(item.reference)
+    assert first_record.finalization is None
 
 
 def test_prior_schema_without_occurrence_is_migrated_on_open(tmp_path: Path) -> None:

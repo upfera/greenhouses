@@ -124,6 +124,21 @@ class SQLiteStore:
             ).fetchone()
         return None if row is None else int(row[0])
 
+    def records(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
+        with closing(sqlite3.connect(self._path)) as db:
+            rows = db.execute(
+                "SELECT key, item, sequence, source, occurrence, finalization FROM runs "
+                "WHERE item = ? ORDER BY rowid",
+                (item.id,),
+            ).fetchall()
+        return tuple(
+            RunRecord(
+                Trigger(key, WorkItemRef(item_id), sequence, TriggerSource(source), occurrence),
+                _decode(finalization),
+            )
+            for key, item_id, sequence, source, occurrence, finalization in rows
+        )
+
     def unfinished(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
         with closing(sqlite3.connect(self._path)) as db:
             rows = db.execute(

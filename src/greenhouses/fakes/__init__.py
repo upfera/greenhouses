@@ -291,6 +291,12 @@ class InMemoryRunStateStore:
         with self._lock:
             return self._sequences.get(item)
 
+    def records(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
+        with self._lock:
+            return tuple(
+                record for record in self._records.values() if record.trigger.reference == item
+            )
+
     def unfinished(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
         with self._lock:
             return tuple(
@@ -401,6 +407,46 @@ def triage_artifact_text(ref: str, revision: str, comment: str) -> str:
     return json.dumps(document, sort_keys=True, separators=(",", ":"))
 
 
+def implement_patch(ref: str) -> str:
+    """Return a small git format-patch diff that applies to an empty repository."""
+    return (
+        "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\n"
+        "From: Greenhouses <greenhouses@example.com>\n"
+        "Date: Thu, 1 Jan 2026 00:00:00 +0000\n"
+        f"Subject: [PATCH] Implement issue {ref}\n"
+        "\n---\n"
+        f"diff --git a/implemented-{ref}.txt b/implemented-{ref}.txt\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        f"+++ b/implemented-{ref}.txt\n"
+        "@@ -0,0 +1 @@\n"
+        f"+implemented issue {ref}\n"
+    )
+
+
+def implement_artifact_text(
+    ref: str,
+    revision: str,
+    *,
+    title: str | None = None,
+    body: str = "What was done:\n- Implemented.\n",
+    patch: str | None = None,
+) -> str:
+    """Return an implement artifact text mapping the reference, revision and work."""
+    document = {
+        "version": ARTIFACT_VERSION,
+        "summary": "implement",
+        "content": {
+            "ref": ref,
+            "revision": revision,
+            "title": f"feat: implement issue {ref}" if title is None else title,
+            "body": body,
+            "patch": implement_patch(ref) if patch is None else patch,
+        },
+    }
+    return json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+
 def review_artifact_text(ref: str, revision: str, findings: list[dict[str, object]] | str) -> str:
     """Return a review artifact text carrying the reference, revision and findings."""
     encoded = findings if isinstance(findings, str) else json.dumps(findings, sort_keys=True)
@@ -446,7 +492,9 @@ class FakeExecutor:
             self._handles[handle] = (ExecutorStatus.FAILED, "")
             return handle
         revision = str(request.snapshot.get("revision", ""))
-        if "review agent" in request.instructions.lower():
+        if "implementation agent" in request.instructions.lower():
+            default = implement_artifact_text(ref, revision)
+        elif "review agent" in request.instructions.lower():
             default = review_artifact_text(ref, revision, [])
         else:
             default = triage_artifact_text(ref, revision, f"Triage comment for issue {ref}.")

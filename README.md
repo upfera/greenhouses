@@ -23,8 +23,8 @@ lifecycle, ports and credential boundary, `greenhouses.fakes` implements every
 port in memory (including a fake GitHub transport and a scripted executor),
 `greenhouses.adapters.sqlite` provides durable run state and fenced leases,
 `greenhouses.runtime` holds the shared lifecycle and role plumbing, and
-`greenhouses.roles.triage` and `greenhouses.roles.review` hold the roles and their
-packaged instructions.
+`greenhouses.roles.triage`, `greenhouses.roles.review` and
+`greenhouses.roles.implement` hold the roles and their packaged instructions.
 `greenhouses.adapters.http` and `greenhouses.adapters.process` are the only owners
 of HTTP and processes, and `greenhouses.adapters.github` and
 `greenhouses.adapters.openhands` use the HTTP owner for their requests. The HTTP
@@ -33,8 +33,8 @@ follows redirects, so an authenticated request is not replayed to another origin
 
 The offline `greenhouses run` command still walks one built-in sample work item
 through the `echo` role with in-memory ports. There is no scheduling or webhook
-built in, no secret store, and no role other than `echo`, `triage` and `review`
-yet.
+built in, no secret store, and no role other than `echo`, `triage`, `review` and
+`implement` yet.
 
 ## Triage scan
 
@@ -183,7 +183,9 @@ Limitations of the OpenHands executor:
 - The workspace directory is a path on the OpenHands host, not the Greenhouses
   host. It must be an absolute POSIX path; `/workspace` is the default and the
   operator can set `openhands_workspace_dir` to another absolute path that the
-  server can use.
+  server can use. Because the implement scan clones the repository on the
+  Greenhouses host, `greenhouses implement scan` rejects the OpenHands executor
+  until the clone can be placed in the conversation's workspace.
 - The polling interval is a fixed one-second constant while a conversation is
   running; there is no per-run polling configuration.
 - `stop` is one best-effort `/interrupt` request with no retry; a failed stop is
@@ -469,6 +471,179 @@ GREENHOUSES_REVIEW_APP_ID=12345 \
 GREENHOUSES_REVIEW_PRIVATE_KEY_PATH=/etc/greenhouses/review.pem \
 GREENHOUSES_REVIEW_PR=1 \
   uv run --locked --group test --no-build pytest -m live -s tests/test_review_live.py
+```
+
+## Implement approved issues
+
+`greenhouses.adapters.github.ImplementProvider` reads an issue only when an
+explicit approval is bound to its current revision, hands the execution a
+credential-free clone, validates the implement artifact and publishes one pull
+request on `greenhouses/issue-<number>` under the Developer App's own identity.
+`greenhouses implement scan --config <path>` runs it for every open issue of the
+configured repository.
+
+### Approval
+
+A run starts only when the issue has a comment `/approve <revision-prefix>`
+where:
+
+- the prefix is at least 12 hexadecimal characters and matches the start of the
+  issue's current revision (the same revision the triage comment records);
+- the comment was not edited after posting; and
+- the comment's author has write, maintain or admin permission on the repository
+  (read from the effective collaborator permission, not `author_association`).
+
+A label is not approval, an approval for an older revision is not approval, and
+an issue without a valid approval ends the run `denied` before an executor starts
+or anything is written. A denied result is not cached across a change to the
+issue's approval comments: adding, editing or removing an `/approve` command
+changes the scan occurrence, so the next scan rechecks approval, while an
+unchanged approval keeps the same occurrence and remains idempotent.
+
+### Developer App permissions
+
+Create a GitHub App installed on the repository and grant it these repository
+permissions:
+
+- **Contents: read and write** — clone the repository for the execution and push
+  the issue branch.
+- **Pull requests: read and write** — find, create and update the one pull
+  request per issue.
+- **Issues: read** — read the issue and its approval comments.
+- **Metadata: read** — mandatory for every GitHub App installation.
+- **Administration: read** — read an approver's effective repository permission
+  for `/approve`. If the permission cannot be established the run fails closed
+  and the approval does nothing.
+
+The App's private key (PEM file) is a supervisor credential and never reaches an
+execution. The installation token is passed only through the environment of the
+supervisor's clone and push commands, as a Basic `x-access-token` authorization
+header; the clone handed to the execution has a clean remote URL, no credential
+helper and no token in `.git/config` or its environment.
+
+### Configuration
+
+The implement scan uses the same validated TOML keys as the triage and review
+scans: `repository`, `app_id`, `private_key_path`, `state_path`, `executor`,
+`executor_command`, `executor_env`, `executor_timeout_seconds`, and an optional
+`workspace_dir` where the credential-free execution clones are created. Unknown
+keys and executor-specific keys for the other executor are rejected with the key
+named. The OpenHands executor is not supported for implement scans and is
+rejected at scan time: the credential-free clone lives on the Greenhouses host,
+outside the conversation's `openhands_workspace_dir` on the OpenHands host, so
+the execution could not reach the repository it is instructed to modify.
+
+```toml
+repository = "owner/name"
+app_id = "24680"
+private_key_path = "/etc/greenhouses/implement.pem"
+state_path = "/var/lib/greenhouses/implement.sqlite3"
+executor = "process"
+executor_command = ["/opt/greenhouses/implement-executor"]
+executor_timeout_seconds = 600
+executor_env = ["LANG"]
+workspace_dir = "/var/lib/greenhouses/workspaces"
+```
+
+### Command and outcomes
+
+```sh
+python -m greenhouses implement scan --config /etc/greenhouses/implement.toml
+```
+
+The scan authenticates the Developer App, lists every open issue, runs one core
+run per issue and prints one line per issue:
+
+```text
+issue 1: published created
+issue 2: published updated
+issue 3: denied
+issue 4: failed
+issue 5: exhausted ArtifactError
+```
+
+The exit code is non-zero when any issue ended `failed` or `exhausted`. A repeat
+scan for the same approved revision reports `existing` and writes nothing. An
+approval for a newer issue revision adds a commit to the existing branch and
+updates the same pull request rather than opening a second one. Retries for one
+item revision are capped at three attempts; once the cap is reached no further
+execution starts and the item is reported as `exhausted` with the last failure
+type. Failures are counted across every approval occurrence for the revision, so
+posting another `/approve` command for the same revision does not reset the cap.
+
+### Implement artifact
+
+The executor receives the issue snapshot, the reference, the revision and the
+`workspace` clone path plus the role's packaged instructions in
+`greenhouses.roles.implement`. It must write a version `"1"` artifact whose
+`content` has `ref`, `revision`, `title`, `body` and `patch`:
+
+```json
+{
+  "version": "1",
+  "summary": "implement",
+  "content": {
+    "ref": "1",
+    "revision": "<the revision from the snapshot>",
+    "title": "feat: implement the issue",
+    "body": "What was done:\n- ...\n\nWhat was verified:\n- ...\n\nWhat was left unverified:\n- ...",
+    "patch": "<git format-patch output>"
+  }
+}
+```
+
+The title must match the repository's Conventional Commits pattern
+`type(scope)!: description` with types `feat`, `fix`, `docs`, `refactor`, `perf`,
+`test`, `build`, `ci`, `chore`, `revert`. The patch must be in `git format-patch`
+form, must apply cleanly and must not touch `.github/`; an artifact defect ends
+the run `failed` with nothing pushed. The whole artifact is bounded by the core's
+1 MiB limit.
+
+### Publication, branches and credentials
+
+The supervisor applies the patch in its own clean clone on branch
+`greenhouses/issue-<number>` and pushes with the installation token only in the
+environment of that push command. The clone URL must be the repository's trusted
+HTTPS origin (`https://github.com/<owner>/<name>.git`); URLs with userinfo,
+non-TLS schemes or any other host or path are rejected before a token-bearing
+git command runs, and local test remotes never receive the token. It never
+pushes to the default branch, never force-pushes, never merges and never changes
+repository settings. Every supervisor commit carries a `Greenhouses-Signature`
+HMAC over its tree, parent, title, revision, issue and branch, keyed with the App
+private key that never leaves the supervisor. Author name and email are
+forgeable by anyone who can push, so a branch carrying a commit by another author
+or without a valid App attestation ends the run `denied`. A newer revision
+replaces the branch's changes with the new patch applied to the current default
+branch and delivers that tree as a new commit on top of the existing branch head
+without force-pushing, so files from a superseded implementation are dropped and
+any movement of the default branch is included. A closed or merged pull request
+for the issue is never updated: the run ends `denied` before pushing or patching
+anything. A failed run is retried on a subsequent scan for the same approved
+revision up to the attempt cap: a run that failed after pushing leaves the
+branch, and the retry reuses it without a second commit. The execution clone is
+removed when the run ends, whether it succeeded, failed or timed out, and a
+temporary workspace root created when no `workspace_dir` is configured is
+removed once empty.
+
+The pull request body contains the execution's report and links the issue with
+`Closes #<number>`, followed by the hidden marker
+`<!-- greenhouses:implement ref=<ref> revision=<revision> fence=<fence> -->`.
+Publication is idempotent per revision: an existing pull request carrying the
+same revision is reported as `existing` without any write.
+
+### Live check
+
+The opt-in live implement check is skipped unless the Developer App, a test
+repository and an approved test issue are supplied; it publishes one pull
+request, prints its title and marker, then publishes the same revision again and
+checks that nothing new was written:
+
+```sh
+GREENHOUSES_IMPLEMENT_REPOSITORY=owner/test-repo \
+GREENHOUSES_IMPLEMENT_APP_ID=24680 \
+GREENHOUSES_IMPLEMENT_PRIVATE_KEY_PATH=/etc/greenhouses/implement.pem \
+GREENHOUSES_IMPLEMENT_ISSUE=1 \
+  uv run --locked --group test --no-build pytest -m live -s tests/test_implement_live.py
 ```
 
 ## Running the lifecycle offline

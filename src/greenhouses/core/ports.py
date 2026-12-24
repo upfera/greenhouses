@@ -97,6 +97,10 @@ class RunStateStore(Protocol):
         """Return every unfinished record for ``item``."""
         ...
 
+    def records(self, item: WorkItemRef) -> tuple[RunRecord, ...]:
+        """Return every finished or unfinished record for ``item``."""
+        ...
+
 
 class LeaseStore(Protocol):
     """Coordinates time-limited, fenced ownership of work items."""
